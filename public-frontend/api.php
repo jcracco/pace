@@ -148,9 +148,21 @@ if ($action === 'get_team') {
     require_login_or_member();
     $token = trim($_GET['token'] ?? '');
     if (!$token) respond_error('Invalid team token', 400);
-    $team = get_team_for_user_or_member_by_token($token);
-    $id   = (int)$team['id'];
 
+    // Fetch by token only — no ownership filter
+    $db   = get_db();
+    $stmt = $db->prepare('SELECT * FROM teams WHERE url_token = ?');
+    $stmt->execute([$token]);
+    $team = $stmt->fetch();
+    if (!$team) respond_error('Team not found', 404);
+
+    // Verify access: must be owner, a valid member session, or demo
+    start_session();
+    $isOwner  = is_logged_in() && (int)$team['user_id'] === current_user_id();
+    $isMember = isset($_SESSION['member_team_id']) && (int)$_SESSION['member_team_id'] === (int)$team['id'];
+    if (!$demo && !$isOwner && !$isMember) respond_error('Not authorized', 403);
+
+    $id = (int)$team['id'];
     $sprints      = build_sprint_list($team);
     $members      = get_members($id);
     $sprintBD     = (int)$team['sprint_duration_weeks'] * 5;
@@ -176,6 +188,7 @@ if ($action === 'get_team') {
         'calculated_capacity'  => $calc_cap,
         'custom_roles'         => $customRoles,
         'has_completed_sprints'=> $hasCompleted,
+        'is_owner'             => $isOwner,
     ]);
 }
 

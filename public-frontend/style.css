@@ -397,6 +397,10 @@ h1, .eyebrow, .page-title, .login-logo, .login-sub { font-family: 'Courier New',
 .modal-close { background: none; border: none; color: var(--text-muted); font-size: 20px; line-height: 1; cursor: pointer; padding: 0 0 0 8px; flex-shrink: 0; }
 .modal-close:hover { color: var(--text); }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--border); }
+.modal-footer { flex-shrink: 0; display: flex; justify-content: flex-end; gap: 10px; padding: 16px 28px; border-top: 1px solid var(--border); background: var(--bg2); }
+.readonly-notice { margin-bottom: 16px; padding: 10px 16px; border-radius: var(--radius); background: rgba(59,130,246,0.07); border: 1px solid rgba(59,130,246,0.18); color: var(--text-dim); font-size: 13px; }
+[data-theme="light"] .readonly-notice { background: rgba(29,78,216,0.05); border-color: rgba(29,78,216,0.15); }
+.readonly-notice-link { background: none; border: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; }
 
 /* ── Forms ── */
 .form-group { margin-bottom: 16px; }

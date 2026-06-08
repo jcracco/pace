@@ -215,6 +215,7 @@
               avail_pct, calculated_capacity: calcCap,
               custom_roles: [],
               has_completed_sprints: completed.length > 0,
+              is_owner: true,
             });
           }
 
