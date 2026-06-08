@@ -1,0 +1,18 @@
+# PACE — gitignored files
+
+# Config files (contain credentials and server paths)
+config.php
+bootstrap.php
+words.php
+
+# Local only
+other/
+config.local.php
+.local
+.claude
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

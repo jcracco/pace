@@ -1,0 +1,1473 @@
+<?php
+require_once __DIR__ . '/bootstrap.php';
+
+$IS_DEMO = is_demo();
+
+$doc_root   = rtrim($_SERVER['DOCUMENT_ROOT'], '/');
+$script_dir = rtrim(dirname(__FILE__), '/');
+$rel        = substr($script_dir, strlen($doc_root));
+$APP_BASE   = $rel ?: '';
+
+$IS_TEAM_VIEW = !$IS_DEMO && isset($_GET['team']);
+$TEAM_TOKEN   = $IS_TEAM_VIEW ? preg_replace('/[^a-f0-9]/', '', strtolower($_GET['team'] ?? '')) : '';
+$MEMBER_KEY   = $IS_TEAM_VIEW ? substr(trim($_GET['key'] ?? ''), 0, 100) : '';
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title><?php echo $IS_DEMO ? 'PACE - Demo' : 'PACE'; ?></title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231e2535'/%3E%3Crect x='5' y='22' width='4' height='6' rx='1' fill='%2322c55e' opacity='0.9'/%3E%3Crect x='11' y='16' width='4' height='12' rx='1' fill='%233b82f6' opacity='0.9'/%3E%3Crect x='17' y='10' width='4' height='18' rx='1' fill='%233b82f6'/%3E%3Crect x='23' y='5' width='4' height='23' rx='1' fill='%2360a5fa' opacity='0.7'/%3E%3Cline x1='5' y1='20' x2='27' y2='4' stroke='%2393c5fd' stroke-width='1' opacity='0.4' stroke-dasharray='2 2'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <script>
+    window.IS_DEMO      = <?php echo $IS_DEMO ? 'true' : 'false'; ?>;
+    window.IS_TEAM_VIEW = <?php echo $IS_TEAM_VIEW ? 'true' : 'false'; ?>;
+    window.TEAM_TOKEN   = <?php echo json_encode($TEAM_TOKEN); ?>;
+    window.MEMBER_KEY   = <?php echo json_encode($MEMBER_KEY); ?>;
+    window.APP_BASE       = <?php echo json_encode($APP_BASE); ?>;
+  </script>
+<?php if ($IS_DEMO): ?>
+  <script src="mock-api.js"></script>
+<?php endif; ?>
+<?php if ($IS_DEMO && defined('UMAMI_ENABLED') && UMAMI_ENABLED): ?>
+  <script>
+    (function() {
+      const url = new URL(window.location.href);
+      const shortSrc = url.searchParams.get('src');
+      if (shortSrc) {
+        url.searchParams.set('utm_source', shortSrc);
+        url.searchParams.delete('src');
+        window.history.replaceState(null, '', url.pathname + url.search);
+      }
+    })();
+  </script>
+  <script defer src="https://cloud.umami.is/script.js" data-website-id="<?php echo UMAMI_WEBSITE_ID; ?>"></script>
+<?php endif; ?>
+</head>
+<body>
+
+<?php if ($IS_DEMO): ?>
+<div class="demo-banner">
+  <span>⚠ <strong>Demo version</strong> — all data is fictional. Changes reset when you close the tab.</span>
+  <a href="https://github.com/jcracco/" target="_blank" rel="noreferrer" class="demo-banner-link">View on GitHub ↗</a>
+</div>
+<?php endif; ?>
+
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback, useMemo } = React;
+const IS_DEMO      = window.IS_DEMO;
+const IS_TEAM_VIEW = window.IS_TEAM_VIEW;
+const TEAM_TOKEN   = window.TEAM_TOKEN;
+const MEMBER_KEY   = window.MEMBER_KEY || '';
+
+// ── API helper ────────────────────────────────────────────────────────────────
+const API_URL = (window.APP_BASE || '') + '/api.php';
+
+async function api(action, params = {}, method = 'GET') {
+  if (IS_DEMO && window._mockApi) return window._mockApi(action, params, method);
+  let url = `${API_URL}?action=${action}`;
+  const opts = { headers: { 'Content-Type': 'application/json' } };
+  if (method === 'POST') {
+    opts.method = 'POST';
+    opts.body   = JSON.stringify(params);
+  } else if (Object.keys(params).length) {
+    url += '&' + new URLSearchParams(params).toString();
+  }
+  const res  = await fetch(url, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+
+// ── Routing ───────────────────────────────────────────────────────────────────
+function getRouteFromPath() {
+  const hash  = window.location.hash.replace(/^#/, '') || '/';
+  const match = hash.match(/^\/team\/([a-f0-9]{6})\/?([a-z]+)?$/);
+  if (match) return { view: 'team', teamToken: match[1], tab: match[2] || 'sprints' };
+  return { view: 'list', teamToken: null, tab: 'sprints' };
+}
+
+function pushRoute(view, teamToken = null, tab = 'sprints') {
+  const hash = view === 'team' && teamToken ? `/team/${teamToken}/${tab}` : '/';
+  window.location.hash = hash;
+}
+
+function replaceRoute(view, teamToken = null, tab = 'sprints') {
+  const hash = view === 'team' && teamToken ? `/team/${teamToken}/${tab}` : '/';
+  const url  = window.location.href.split('#')[0] + '#' + hash;
+  window.history.replaceState(null, '', url);
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+function previewSprintName(prefix, useYear, yearFmt, numFmt, year, num) {
+  const p = prefix || 'Sprint';
+  const n = numFmt === 'xx' ? String(num || 1).padStart(2, '0') : String(num || 1);
+  if (!useYear) return `${p} ${n}`;
+  const y = yearFmt === 'yy' ? String(year || new Date().getFullYear()).slice(-2) : String(year || new Date().getFullYear());
+  return `${p} ${y}.${n}`;
+}
+
+function halfDayOptions(max) {
+  const opts = [];
+  for (let v = 0; v <= max; v += 0.5) opts.push(v);
+  return opts;
+}
+
+function safeUrl(url) {
+  if (!url) return null;
+  try { const u = new URL(url); return (u.protocol === 'http:' || u.protocol === 'https:') ? url : null; }
+  catch { return null; }
+}
+
+function fmtPct(val) { return `${Math.round(val)}%`; }
+
+function Tip({ text, children }) {
+  const [pos, setPos] = useState(null);
+  const ref = useRef(null);
+  function show() {
+    if (!ref.current) return;
+    const r = ref.current.getBoundingClientRect();
+    setPos({ top: r.top, left: r.left + r.width / 2 });
+  }
+  return (
+    <span ref={ref} className="col-tip-wrap" onMouseEnter={show} onMouseLeave={() => setPos(null)}>
+      {children ?? <span className="col-tip">?</span>}
+      {pos && (
+        <div className="col-tip-popup" style={{ top: pos.top, left: pos.left }}>
+          {text}
+        </div>
+      )}
+    </span>
+  );
+}
+
+function completionColor(pct) {
+  if (pct > 130) return 'var(--danger)';
+  if (pct > 110) return 'var(--warning)';
+  if (pct >= 90) return 'var(--success)';
+  if (pct >= 70) return 'var(--warning)';
+  return 'var(--danger)';
+}
+
+// ── LoginPage ─────────────────────────────────────────────────────────────────
+function LoginPage({ onLogin, theme, onThemeToggle }) {
+  const [username, setUsername] = useState(IS_DEMO ? 'demo' : '');
+  const [password, setPassword] = useState(IS_DEMO ? 'demo' : '');
+  const [error, setError]       = useState('');
+  const [loading, setLoading]   = useState(false);
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setLoading(true); setError('');
+    try { await api('login', { username, password }, 'POST'); onLogin(); }
+    catch (err) { setError(err.message); }
+    finally { setLoading(false); }
+  }
+
+  return (
+    <div className="login-wrap">
+      <div style={{ position: 'fixed', top: 16, right: 20 }}>
+        <button className="theme-toggle" onClick={onThemeToggle}>{theme === 'dark' ? '☀ Light' : '◑ Dark'}</button>
+      </div>
+      <div className="login-box">
+        <div className="login-logo">PACE</div>
+        <div className="login-sub">Planning And Capacity Engine</div>
+        {error && <div className="login-error">{error}</div>}
+        <form onSubmit={handleSubmit}>
+          <div className="form-group">
+            <label className="form-label">Username</label>
+            <input className="form-input" value={username} onChange={e => setUsername(e.target.value)} autoFocus />
+          </div>
+          <div className="form-group">
+            <label className="form-label">Password</label>
+            <input className="form-input" type="password" value={password} onChange={e => setPassword(e.target.value)} />
+          </div>
+          <button className="btn btn-primary" style={{ width: '100%', marginTop: 8 }} disabled={loading}>
+            {loading ? 'Signing in…' : 'Sign in'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ── AuthModal ─────────────────────────────────────────────────────────────────
+function AuthModal({ urlToken, onSuccess, onClose }) {
+  const [mode, setMode]         = useState('member');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError]       = useState('');
+  const [loading, setLoading]   = useState(false);
+
+  useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
+  function switchMode(m) { setMode(m); setError(''); setPassword(''); }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setLoading(true); setError('');
+    try {
+      if (mode === 'user') {
+        await api('login', { username, password }, 'POST');
+        onSuccess('user');
+      } else {
+        await api('member_login', { url_token: urlToken, password }, 'POST');
+        onSuccess('member');
+      }
+    } catch (err) { setError(err.message); setLoading(false); }
+  }
+
+  return (
+    <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="modal" style={{ maxWidth: 360 }}>
+        <div className="modal-header">
+          <div className="modal-title">Log in</div>
+          <button className="modal-close" onClick={onClose}>×</button>
+        </div>
+        <div className="modal-body">
+          <div className="auth-mode-toggle">
+            <button type="button" className={`auth-mode-btn${mode === 'member' ? ' active' : ''}`} onClick={() => switchMode('member')}>Team Member</button>
+            <button type="button" className={`auth-mode-btn${mode === 'user' ? ' active' : ''}`} onClick={() => switchMode('user')}>Owner</button>
+          </div>
+          {error && <div className="login-error">{error}</div>}
+          <form onSubmit={handleSubmit}>
+            {mode === 'user' && (
+              <div className="form-group">
+                <label className="form-label">Username</label>
+                <input className="form-input" value={username} onChange={e => setUsername(e.target.value)} autoFocus />
+              </div>
+            )}
+            <div className="form-group">
+              <label className="form-label">Password</label>
+              <input className="form-input" type="password" value={password} onChange={e => setPassword(e.target.value)} autoFocus={mode === 'member'} />
+            </div>
+            <button className="btn btn-primary" type="submit" disabled={loading} style={{ width: '100%', marginTop: 8 }}>
+              {loading ? 'Logging in…' : 'Log in'}
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── DeleteConfirmModal ────────────────────────────────────────────────────────
+function DeleteConfirmModal({ title, body, onConfirm, onClose }) {
+  const [val, setVal] = useState('');
+  useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+  return (
+    <div className="modal-overlay">
+      <div className="modal" style={{ maxWidth: 400 }}>
+        <div className="modal-header">
+          <div className="modal-title">{title}</div>
+          <button className="modal-close" onClick={onClose}>×</button>
+        </div>
+        <div className="modal-body">
+          <p style={{ color: 'var(--text-dim)', marginBottom: 16 }}>{body} Type <strong>DELETE</strong> to confirm.</p>
+          <input className="form-input" value={val} onChange={e => setVal(e.target.value)} placeholder="DELETE" />
+          <div className="modal-actions">
+            <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+            <button className="btn btn-danger" onClick={onConfirm} disabled={val !== 'DELETE'}>Delete</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── TeamModal ─────────────────────────────────────────────────────────────────
+function TeamModal({ team, hasCompletedSprints, onSave, onClose }) {
+  const editing  = !!team;
+  const locked   = editing && !!hasCompletedSprints;
+  const curYear  = new Date().getFullYear();
+
+  const [form, setForm] = useState(team ? {
+    ...team,
+    use_year:  !!team.use_year,
+    use_dates: !!team.cadence_start_date,
+  } : {
+    team_name: '', link1_url: '', link1_text: '', link2_url: '', link2_text: '',
+    sprint_prefix: 'Sprint', use_year: true, year_format: 'yyyy', number_format: 'xx',
+    sprint_duration_weeks: 2, cadence_start_date: '', use_dates: false,
+    starting_sprint_year: curYear, starting_sprint_number: 1,
+    velocity_window: 5,
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError]   = useState('');
+  const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+
+  const sprintOptions = useMemo(() => {
+    const dur = Math.max(1, parseInt(form.sprint_duration_weeks) || 2);
+    const perYear = Math.floor(52 / dur);
+    if (!form.use_year) {
+      return Array.from({ length: 52 }, (_, i) => ({
+        value: `0:${i + 1}`,
+        label: previewSprintName(form.sprint_prefix, false, form.year_format, form.number_format, null, i + 1),
+        year: null, num: i + 1,
+      }));
+    }
+    const years = [curYear - 1, curYear, curYear + 1];
+    return years.flatMap(year =>
+      Array.from({ length: perYear }, (_, i) => ({
+        value: `${year}:${i + 1}`,
+        label: previewSprintName(form.sprint_prefix, true, form.year_format, form.number_format, year, i + 1),
+        year, num: i + 1,
+      }))
+    );
+  }, [form.sprint_prefix, form.use_year, form.year_format, form.number_format, form.sprint_duration_weeks]);
+
+  const sprintGroups = useMemo(() => {
+    if (!form.use_year) return null;
+    const g = {};
+    sprintOptions.forEach(o => { (g[o.year] = g[o.year] || []).push(o); });
+    return Object.entries(g).sort(([a], [b]) => Number(a) - Number(b));
+  }, [sprintOptions, form.use_year]);
+
+  const selectedVal = form.use_year
+    ? `${form.starting_sprint_year || curYear}:${form.starting_sprint_number || 1}`
+    : `0:${form.starting_sprint_number || 1}`;
+
+  function handleSprintSelect(val) {
+    const [yearStr, numStr] = val.split(':');
+    set('starting_sprint_number', parseInt(numStr));
+    if (form.use_year) set('starting_sprint_year', parseInt(yearStr));
+  }
+
+  const previewIdx    = form.use_year ? sprintOptions.findIndex(o => o.year === curYear) : 0;
+  const previewLabels = sprintOptions.slice(Math.max(0, previewIdx), Math.max(0, previewIdx) + 2).map(o => o.label);
+
+  async function handleSave() {
+    if (!form.team_name || !form.sprint_duration_weeks) { setError('Team name and sprint duration are required.'); return; }
+    setSaving(true); setError('');
+    try {
+      const payload = { ...form };
+      if (!form.use_dates) payload.cadence_start_date = '';
+      const action = editing ? 'update_team' : 'create_team';
+      const result = await api(action, { ...payload, id: team?.id }, 'POST');
+      onSave(result.id || team?.id);
+    } catch (err) { setError(err.message); }
+    finally { setSaving(false); }
+  }
+
+  useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
+  return (
+    <div className="modal-overlay">
+      <div className="modal">
+        <div className="modal-header">
+          <div className="modal-title">{editing ? 'Edit Team' : 'New Team'}</div>
+          <button className="modal-close" onClick={onClose}>×</button>
+        </div>
+        <div className="modal-body">
+          {error && <div className="error-msg" style={{ marginBottom: 16 }}>{error}</div>}
+
+          <div className="form-group">
+            <label className="form-label">Team Name <span className="required">*</span></label>
+            <input className="form-input" maxLength={100} value={form.team_name} onChange={e => set('team_name', e.target.value)} placeholder="e.g. Team Phoenix" />
+          </div>
+          <div className="form-row">
+            <div className="form-group">
+              <label className="form-label">Link 1 URL</label>
+              <input className="form-input" value={form.link1_url || ''} onChange={e => set('link1_url', e.target.value)} placeholder="https://…" />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Link 1 Text</label>
+              <input className="form-input" maxLength={60} value={form.link1_text || ''} onChange={e => set('link1_text', e.target.value)} placeholder="e.g. JIRA Backlog" />
+            </div>
+          </div>
+          <div className="form-row">
+            <div className="form-group">
+              <label className="form-label">Link 2 URL</label>
+              <input className="form-input" value={form.link2_url || ''} onChange={e => set('link2_url', e.target.value)} placeholder="https://…" />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Link 2 Text</label>
+              <input className="form-input" maxLength={60} value={form.link2_text || ''} onChange={e => set('link2_text', e.target.value)} placeholder="e.g. Confluence Page" />
+            </div>
+          </div>
+
+          {locked ? (<>
+
+            <div className="form-section-title">Sprint Settings</div>
+            <div className="form-group">
+              <label className="form-label">Velocity Average Window</label>
+              <div className="chart-window-toggle" style={{ marginTop: 4 }}>
+                {[[5,'5'],[7,'7'],[12,'12'],[0,'All']].map(([w, label]) => (
+                  <button key={w} type="button" className={`chart-window-btn${form.velocity_window === w ? ' active' : ''}`} onClick={() => set('velocity_window', w)}>{label}</button>
+                ))}
+              </div>
+              <div className="form-hint" style={{ marginTop: 6 }}>Number of past sprints used to compute capacity. Default: 5</div>
+            </div>
+
+            <div className="form-section-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>Sprint Configuration</span>
+              <span style={{ fontSize: 11, color: 'var(--warning)', fontWeight: 400, letterSpacing: 0 }}>Locked after first completed sprint</span>
+            </div>
+            <fieldset disabled style={{ border: 'none', padding: 0, opacity: 0.5 }}>
+              <div className="form-row">
+                <div className="form-group">
+                  <label className="form-label">Prefix</label>
+                  <input className="form-input" value={form.sprint_prefix} readOnly />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Sprint Duration (weeks)</label>
+                  <input className="form-input" value={form.sprint_duration_weeks} readOnly />
+                </div>
+              </div>
+              <div className="form-row">
+                <div className="form-group">
+                  <label className="form-label">Number Format</label>
+                  <input className="form-input" value={form.number_format === 'xx' ? '01, 02 … (leading zero)' : '1, 2 … (no leading zero)'} readOnly />
+                </div>
+                {form.use_year && (
+                  <div className="form-group">
+                    <label className="form-label">Year Format</label>
+                    <input className="form-input" value={form.year_format === 'yy' ? '26 (2 digits)' : '2026 (4 digits)'} readOnly />
+                  </div>
+                )}
+              </div>
+              <div className="form-group">
+                <label className="form-label">Starting Sprint</label>
+                <input className="form-input" value={previewLabels[0] || '—'} readOnly />
+              </div>
+              {form.use_dates && (
+                <div className="form-group">
+                  <label className="form-label">Cadence Start Date</label>
+                  <input className="form-input" type="date" value={form.cadence_start_date || ''} readOnly />
+                </div>
+              )}
+            </fieldset>
+
+          </>) : (<>
+
+            <div className="form-section-title">Sprint Naming</div>
+            <div className="form-row">
+              <div className="form-group">
+                <label className="form-label">Prefix</label>
+                <input className="form-input" maxLength={100} value={form.sprint_prefix} onChange={e => set('sprint_prefix', e.target.value)} placeholder="Sprint" />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Number Format</label>
+                <select className="form-input" value={form.number_format} onChange={e => set('number_format', e.target.value)}>
+                  <option value="xx">01, 02, 03 (leading zero)</option>
+                  <option value="x">1, 2, 3 (no leading zero)</option>
+                </select>
+              </div>
+            </div>
+            <div className="form-row">
+              <div className="form-group">
+                <label className="form-checkbox">
+                  <input type="checkbox" checked={!!form.use_year} onChange={e => set('use_year', e.target.checked)} />
+                  Include year in sprint name
+                </label>
+              </div>
+              {form.use_year && (
+                <div className="form-group">
+                  <label className="form-label">Year Format</label>
+                  <select className="form-input" value={form.year_format || 'yyyy'} onChange={e => set('year_format', e.target.value)}>
+                    <option value="yyyy">2026 (4 digits)</option>
+                    <option value="yy">26 (2 digits)</option>
+                  </select>
+                </div>
+              )}
+            </div>
+            <div className="sprint-preview">Preview: {previewLabels.join(', ')}, …</div>
+
+            <div className="form-section-title">Sprint Settings</div>
+            <div className="form-row">
+              <div className="form-group">
+                <label className="form-label">Sprint Duration (weeks) <span className="required">*</span></label>
+                <input className="form-input" type="number" min="1" max="8" value={form.sprint_duration_weeks} onChange={e => set('sprint_duration_weeks', e.target.value)} placeholder="e.g. 2" />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Velocity Average Window</label>
+                <div className="chart-window-toggle" style={{ marginTop: 4 }}>
+                  {[[5,'5'],[7,'7'],[12,'12'],[0,'All']].map(([w, label]) => (
+                    <button key={w} type="button" className={`chart-window-btn${form.velocity_window === w ? ' active' : ''}`} onClick={() => set('velocity_window', w)}>{label}</button>
+                  ))}
+                </div>
+                <div className="form-hint" style={{ marginTop: 6 }}>Number of past sprints used to compute capacity. Default: 5</div>
+              </div>
+            </div>
+
+            <div className="form-section-title">Starting Sprint</div>
+            <div className="form-group">
+              <label className="form-label">First Sprint to Track <span className="required">*</span></label>
+              <select className="form-input" value={selectedVal} onChange={e => handleSprintSelect(e.target.value)}>
+                {sprintGroups
+                  ? sprintGroups.map(([year, opts]) => (
+                      <optgroup key={year} label={String(year)}>
+                        {opts.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                      </optgroup>
+                    ))
+                  : sprintOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)
+                }
+              </select>
+            </div>
+
+            <div className="form-section-title">Sprint Dates (optional)</div>
+            <div className="form-group" style={{ marginBottom: form.use_dates ? 16 : 0 }}>
+              <label className="form-checkbox">
+                <input type="checkbox" checked={!!form.use_dates} onChange={e => set('use_dates', e.target.checked)} />
+                Show sprint dates
+              </label>
+              <div className="form-hint">Requires cadence start date. Shows dates in sprint table.</div>
+            </div>
+            {form.use_dates && (
+              <div className="form-group">
+                <label className="form-label">Team Cadence Start Date</label>
+                <input className="form-input" type="date" value={form.cadence_start_date || ''} onChange={e => set('cadence_start_date', e.target.value)} />
+                <div className="form-hint">Date of sprint #1 for this team</div>
+              </div>
+            )}
+
+          </>)}
+
+          <div className="modal-actions">
+            <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+            <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
+              {saving ? 'Saving…' : editing ? 'Save Changes' : 'Create Team'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── StartSprintModal ──────────────────────────────────────────────────────────
+function StartSprintModal({ sprintName, currentNotes, onSave, onClose }) {
+  const [plannedPoints, setPlannedPoints] = useState('');
+  const [notes, setNotes]   = useState(currentNotes || '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError]   = useState('');
+
+  useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
+  async function handleSave() {
+    if (!plannedPoints || parseInt(plannedPoints) < 1) { setError('Planned points are required.'); return; }
+    setSaving(true);
+    try { await onSave(parseInt(plannedPoints), notes); }
+    catch (err) { setError(err.message); setSaving(false); }
+  }
+
+  return (
+    <div className="modal-overlay">
+      <div className="modal" style={{ maxWidth: 400 }}>
+        <div className="modal-header">
+          <div className="modal-title">Start {sprintName}</div>
+          <button className="modal-close" onClick={onClose}>×</button>
+        </div>
+        <div className="modal-body">
+          {error && <div className="error-msg" style={{ marginBottom: 16 }}>{error}</div>}
+          <div className="form-group">
+            <label className="form-label">Planned Story Points <span className="required">*</span></label>
+            <input className="form-input" type="number" min="1" value={plannedPoints} onChange={e => setPlannedPoints(e.target.value)} placeholder="e.g. 42" autoFocus />
+            <div className="form-hint">This locks the sprint's capacity and availability in the database.</div>
+          </div>
+          <div className="form-group">
+            <label className="form-label">Sprint Notes</label>
+            <textarea className="form-input" rows={3} style={{ resize: 'vertical' }} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Optional notes for this sprint…" />
+          </div>
+          <div className="modal-actions">
+            <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+            <button className="btn btn-primary" onClick={handleSave} disabled={saving}>{saving ? 'Starting…' : 'Start Sprint'}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── CloseSprintModal ──────────────────────────────────────────────────────────
+function CloseSprintModal({ sprintName, plannedPoints, currentNotes, onSave, onClose }) {
+  const [velocity, setVelocity] = useState('');
+  const [notes, setNotes]       = useState(currentNotes || '');
+  const [saving, setSaving]     = useState(false);
+  const [error, setError]       = useState('');
+
+  useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
+  async function handleSave() {
+    if (!velocity || parseInt(velocity) < 0) { setError('Velocity is required.'); return; }
+    setSaving(true);
+    try { await onSave(parseInt(velocity), notes); }
+    catch (err) { setError(err.message); setSaving(false); }
+  }
+
+  const completion = velocity && plannedPoints ? Math.round((parseInt(velocity) / parseInt(plannedPoints)) * 100) : null;
+
+  return (
+    <div className="modal-overlay">
+      <div className="modal" style={{ maxWidth: 400 }}>
+        <div className="modal-header">
+          <div className="modal-title">Close {sprintName}</div>
+          <button className="modal-close" onClick={onClose}>×</button>
+        </div>
+        <div className="modal-body">
+          {error && <div className="error-msg" style={{ marginBottom: 16 }}>{error}</div>}
+          <div className="form-group">
+            <label className="form-label">Sprint Velocity (points delivered) <span className="required">*</span></label>
+            <input className="form-input" type="number" min="0" value={velocity} onChange={e => setVelocity(e.target.value)} placeholder="e.g. 38" autoFocus />
+          </div>
+          <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 8 }}>
+            Completion:{' '}
+            {completion !== null
+              ? <strong style={{ color: completionColor(completion) }}>{completion}%</strong>
+              : <span>—</span>
+            }
+            {' '}of {plannedPoints} planned
+          </div>
+          <div className="form-group">
+            <label className="form-label">Sprint Notes</label>
+            <textarea className="form-input" rows={3} style={{ resize: 'vertical' }} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Optional notes for this sprint…" />
+          </div>
+          <div className="modal-actions">
+            <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+            <button className="btn btn-primary" onClick={handleSave} disabled={saving}>{saving ? 'Closing…' : 'Close Sprint'}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── TopBar ────────────────────────────────────────────────────────────────────
+function TopBar({ showBack, backLabel, onBack, onHome, isAuth, isMember, onLogout, theme, onThemeToggle, children }) {
+  return (
+    <div className="top-bar">
+      <div className="top-bar-left">
+        <div className="eyebrow">Planning And Capacity Engine</div>
+        <h1>PACE</h1>
+      </div>
+      <div className="top-bar-right">
+        <button className="theme-toggle" onClick={onThemeToggle}>{theme === 'dark' ? '☀ Light' : '◑ Dark'}</button>
+        {children}
+        {showBack && <button className="btn btn-ghost btn-sm" onClick={onBack}>← {backLabel || 'Teams'}</button>}
+        {(isAuth || isMember) && !IS_DEMO && <button className="btn btn-ghost btn-sm" onClick={onLogout}>Sign out</button>}
+      </div>
+    </div>
+  );
+}
+
+// ── TeamListPage ──────────────────────────────────────────────────────────────
+function TeamListPage({ onOpen, onLogout, theme, onThemeToggle }) {
+  const [teams, setTeams]     = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [showModal, setShowModal]   = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+
+  useEffect(() => { loadTeams(); }, []);
+
+  async function loadTeams() {
+    try { const data = await api('get_teams'); setTeams(data); }
+    finally { setLoading(false); }
+  }
+
+  async function handleDelete(id) {
+    try { await api('delete_team', { id }, 'POST'); setDeleteTarget(null); loadTeams(); }
+    catch (err) { alert(err.message); }
+  }
+
+  return (
+    <>
+      <TopBar isAuth={true} onLogout={onLogout} theme={theme} onThemeToggle={onThemeToggle} onHome={() => {}}>
+        {!IS_DEMO && <button className="btn btn-primary" onClick={() => setShowModal(true)}>+ New Team</button>}
+      </TopBar>
+      <div className="main">
+        <div className="page-header"><div className="page-title">Teams</div></div>
+        {loading ? (
+          <div className="loading"><div className="spinner" /> Loading…</div>
+        ) : teams.length === 0 ? (
+          <div className="empty-state">
+            <div className="empty-state-title">No teams yet</div>
+            {!IS_DEMO && <p style={{ marginTop: 8 }}><span style={{ color: 'var(--accent)', cursor: 'pointer' }} onClick={() => setShowModal(true)}>Create your first team →</span></p>}
+          </div>
+        ) : (
+          <div className="team-grid">
+            {teams.map(t => (
+              <div className="team-card" key={t.id} onClick={() => onOpen(t.url_token)}>
+                <div className="team-card-name">{t.team_name}</div>
+                <div className="team-card-meta">{t.current_sprint_name || 'No sprints yet'}</div>
+                <div className="team-card-stats">
+                  <div>
+                    <div className="team-stat-label">Availability</div>
+                    <div className="team-stat-value">{t.planned_avail_pct != null ? fmtPct(t.planned_avail_pct) : '—'}</div>
+                  </div>
+                  <div>
+                    <div className="team-stat-label">Capacity</div>
+                    <div className="team-stat-value">{t.planned_capacity != null ? Math.round(t.planned_capacity) : '—'}</div>
+                  </div>
+                </div>
+                {!IS_DEMO && (
+                  <div className="team-card-actions" onClick={e => e.stopPropagation()}>
+                    <button className="btn btn-danger btn-sm" onClick={() => setDeleteTarget(t)}>Delete</button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {showModal && <TeamModal onSave={() => { setShowModal(false); loadTeams(); }} onClose={() => setShowModal(false)} />}
+      {deleteTarget && (
+        <DeleteConfirmModal
+          title="Delete Team"
+          body={`This will permanently delete ${deleteTarget.team_name} and all its data.`}
+          onConfirm={() => handleDelete(deleteTarget.id)}
+          onClose={() => setDeleteTarget(null)}
+        />
+      )}
+    </>
+  );
+}
+
+// ── SprintVelocityChart ───────────────────────────────────────────────────────
+function SprintVelocityChart({ sprints, theme }) {
+  const canvasRef = useRef(null);
+  const chartRef  = useRef(null);
+
+  const [open, setOpen] = useState(() => {
+    const v = localStorage.getItem('pace_vchart_open');
+    return v === null ? true : v === '1';
+  });
+  const [win, setWin] = useState(() => {
+    const v = parseInt(localStorage.getItem('pace_vchart_win') || '7');
+    return isNaN(v) ? 7 : v;
+  });
+
+  const completed = useMemo(() =>
+    sprints.filter(s => s.state === 'completed').sort((a, b) => a.id - b.id),
+    [sprints]
+  );
+
+  const visible = useMemo(() =>
+    win === 0 ? completed : completed.slice(-win),
+    [completed, win]
+  );
+
+  useEffect(() => {
+    if (!open || !canvasRef.current || visible.length === 0) {
+      if (chartRef.current) { chartRef.current.destroy(); chartRef.current = null; }
+      return;
+    }
+    if (chartRef.current) chartRef.current.destroy();
+
+    const isLight     = theme === 'light';
+    const tickColor   = isLight ? '#475569' : '#64748b';
+    const gridColor   = isLight ? '#e2e8f0' : '#1c2030';
+    const borderColor = isLight ? '#cbd5e1' : '#252a38';
+    const tooltipBg   = isLight ? '#ffffff' : '#1c2030';
+    const titleColor  = isLight ? '#0f172a' : '#e2e8f0';
+    const bodyColor   = isLight ? '#334155' : '#94a3b8';
+    const font        = 'ui-sans-serif, system-ui, sans-serif';
+
+    const labels     = visible.map(s => s.sprint_name);
+    const planned    = visible.map(s => s.planned_points ?? null);
+    const velocity   = visible.map(s => s.velocity ?? null);
+    const completion = visible.map(s =>
+      s.planned_points && s.velocity != null
+        ? Math.round((s.velocity / s.planned_points) * 100)
+        : null
+    );
+
+    chartRef.current = new Chart(canvasRef.current, {
+      type: 'bar',
+      data: {
+        labels,
+        datasets: [
+          {
+            label: 'Planned',
+            data: planned,
+            backgroundColor: 'rgba(59,130,246,0.65)',
+            borderColor: '#3b82f6',
+            borderWidth: 1,
+            borderRadius: 3,
+            yAxisID: 'y',
+          },
+          {
+            label: 'Velocity',
+            data: velocity,
+            backgroundColor: 'rgba(34,197,94,0.65)',
+            borderColor: '#22c55e',
+            borderWidth: 1,
+            borderRadius: 3,
+            yAxisID: 'y',
+          },
+          {
+            label: 'Completion %',
+            data: completion,
+            type: 'line',
+            borderColor: '#f59e0b',
+            backgroundColor: 'transparent',
+            borderWidth: 2,
+            pointRadius: 4,
+            pointHoverRadius: 6,
+            pointBackgroundColor: '#f59e0b',
+            tension: 0.1,
+            fill: false,
+            yAxisID: 'y1',
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { intersect: false, mode: 'index' },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: tooltipBg,
+            borderColor,
+            borderWidth: 1,
+            titleColor,
+            bodyColor,
+            titleFont: { family: font, size: 11 },
+            bodyFont:  { family: font, size: 12 },
+            padding: 10,
+            callbacks: {
+              label: ctx => {
+                const v = ctx.parsed.y;
+                if (v === null) return null;
+                return ctx.dataset.yAxisID === 'y1'
+                  ? ` ${ctx.dataset.label}: ${v}%`
+                  : ` ${ctx.dataset.label}: ${v} pts`;
+              },
+            },
+          },
+        },
+        scales: {
+          x: {
+            ticks: { color: tickColor, font: { family: font, size: 10 }, maxRotation: 45, minRotation: 45 },
+            grid:  { display: false },
+            border: { color: borderColor },
+          },
+          y: {
+            ticks: { color: tickColor, font: { family: font, size: 11 } },
+            grid:  { color: gridColor },
+            border: { color: borderColor },
+            min: 0,
+            title: { display: true, text: 'pts', color: tickColor, font: { family: font, size: 10 } },
+          },
+          y1: {
+            position: 'right',
+            ticks: {
+              color: '#f59e0b',
+              font: { family: font, size: 11 },
+              callback: v => v + '%',
+            },
+            grid: { drawOnChartArea: false },
+            border: { color: borderColor },
+            min: 0,
+            title: { display: true, text: '%', color: '#f59e0b', font: { family: font, size: 10 } },
+          },
+        },
+      },
+    });
+
+    return () => { if (chartRef.current) { chartRef.current.destroy(); chartRef.current = null; } };
+  }, [visible, open, theme]);
+
+  function toggleOpen() {
+    setOpen(v => {
+      const next = !v;
+      localStorage.setItem('pace_vchart_open', next ? '1' : '0');
+      return next;
+    });
+  }
+
+  function changeWin(w) {
+    setWin(w);
+    localStorage.setItem('pace_vchart_win', String(w));
+  }
+
+  if (completed.length === 0) return null;
+
+  return (
+    <div style={{ marginBottom: 24 }}>
+      <button className="chart-header-bar" onClick={toggleOpen} aria-expanded={open}>
+        <span className="chart-collapse-btn">{open ? '▾' : '▸'}</span>
+        <span className="chart-title">Velocity History</span>
+      </button>
+      {open && (
+        <div className="chart-card">
+          <div className="chart-footer">
+            <div className="chart-legend">
+              <span className="legend-item"><span className="legend-dot legend-planned"></span>Planned</span>
+              <span className="legend-item"><span className="legend-dot legend-velocity"></span>Velocity</span>
+              <span className="legend-item"><span className="legend-line legend-completion"></span>Completion %</span>
+            </div>
+            <div className="chart-window-toggle">
+              {[[5,'Last 5'],[7,'Last 7'],[12,'Last 12'],[0,'All']].map(([w, label]) => (
+                <button key={w} className={`chart-window-btn${win === w ? ' active' : ''}`} onClick={() => changeWin(w)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="chart-canvas-wrap">
+            <canvas ref={canvasRef} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── ShareModal ────────────────────────────────────────────────────────────────
+function ShareModal({ team, onClose, onRegeneratePassword }) {
+  const stakeholderUrl = `${window.location.origin}${window.location.pathname}?team=${team.url_token}`;
+  const memberUrl = `${window.location.origin}${window.location.pathname}?team=${team.url_token}&key=${encodeURIComponent(team.member_password || '')}`;
+  const [copied, setCopied] = useState(null);
+
+  useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
+  function copy(text, key) {
+    const done = () => { setCopied(key); setTimeout(() => setCopied(null), 2000); };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+    } else {
+      fallbackCopy(text, done);
+    }
+  }
+
+  function fallbackCopy(text, done) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.cssText = 'position:fixed;opacity:0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); done(); } catch {}
+    document.body.removeChild(ta);
+  }
+
+  return (
+    <div className="modal-overlay">
+      <div className="modal" style={{ maxWidth: 440 }}>
+        <div className="modal-header">
+          <div className="modal-title">Team Access</div>
+          <button className="modal-close" onClick={onClose}>×</button>
+        </div>
+        <div className="modal-body">
+          <div className="form-group">
+            <label className="form-label" style={{ fontWeight: 600 }}>Stakeholder Link</label>
+            <div className="form-hint" style={{ marginBottom: 6 }}>Read-only view of the sprints tab. No password required.</div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input className="form-input" value={stakeholderUrl} readOnly style={{ fontSize: 12 }} />
+              <button className="btn btn-ghost btn-sm" style={{ flexShrink: 0 }} onClick={() => copy(stakeholderUrl, 'stakeholder')}>{copied === 'stakeholder' ? 'Copied!' : 'Copy'}</button>
+            </div>
+          </div>
+          <div style={{ borderTop: '1px solid var(--border)', margin: '16px 0' }} />
+          <div className="form-group">
+            <label className="form-label" style={{ fontWeight: 600 }}>Team Member Link</label>
+            <div className="form-hint" style={{ marginBottom: 6 }}>Includes password — opens availability tab for editing.</div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input className="form-input" value={memberUrl} readOnly style={{ fontSize: 12 }} />
+              <button className="btn btn-ghost btn-sm" style={{ flexShrink: 0 }} onClick={() => copy(memberUrl, 'url')}>{copied === 'url' ? 'Copied!' : 'Copy'}</button>
+            </div>
+          </div>
+          <div className="form-group">
+            <label className="form-label">Team Password</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input className="form-input" value={team.member_password || ''} readOnly style={{ fontFamily: 'monospace', letterSpacing: '0.05em' }} />
+              <button className="btn btn-ghost btn-sm" style={{ flexShrink: 0 }} onClick={() => copy(team.member_password, 'pwd')}>{copied === 'pwd' ? 'Copied!' : 'Copy'}</button>
+            </div>
+          </div>
+          <div className="form-hint" style={{ marginBottom: 16 }}>Regenerating the password will break existing member links.</div>
+          {!IS_DEMO && (
+            <button className="btn btn-ghost btn-sm" onClick={async () => {
+              try {
+                const r = await api('regenerate_password', { id: team.id }, 'POST');
+                onRegeneratePassword(r.member_password);
+              } catch (err) { alert(err.message); }
+            }}>
+              Regenerate Password
+            </button>
+          )}
+          <div className="modal-actions">
+            <button className="btn btn-ghost" onClick={onClose}>Done</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── SprintNoteInput ───────────────────────────────────────────────────────────
+function SprintNoteInput({ sprintId, initialValue, onCommit, disabled, placeholder }) {
+  const [val, setVal] = useState(initialValue || '');
+  useEffect(() => { setVal(initialValue || ''); }, [initialValue]);
+  return (
+    <input
+      type="text"
+      className="sprint-note-input"
+      value={val}
+      onChange={e => setVal(e.target.value)}
+      onBlur={() => onCommit(sprintId, val)}
+      disabled={disabled}
+      placeholder={placeholder || 'Add note…'}
+    />
+  );
+}
+
+// ── TeamPage ──────────────────────────────────────────────────────────────────
+function TeamPage({ teamToken, initialTab, isAuth, isMember, isPublic, onAuthChange, onBack, onLogout, theme, onThemeToggle }) {
+  const [data, setData]         = useState(null);
+  const [teamDbId, setTeamDbId] = useState(null);
+  const [loading, setLoading]   = useState(true);
+  const [tab, setTab]           = useState(initialTab || 'sprints');
+  const [editModal, setEditModal]   = useState(false);
+  const [shareModal, setShareModal] = useState(false);
+  const [startModal, setStartModal] = useState(null);
+  const [closeModal, setCloseModal] = useState(null);
+  const [authModal, setAuthModal]   = useState(false);
+
+  useEffect(() => { loadTeam(); }, [teamToken]);
+  useEffect(() => { if (data && !IS_TEAM_VIEW) replaceRoute('team', teamToken, tab); }, [tab]);
+
+  async function loadTeam(silent = false) {
+    if (!silent) setLoading(true);
+    try {
+      const action = isPublic ? 'get_team_public' : 'get_team';
+      const d = await api(action, { token: teamToken });
+      setData(d);
+      if (d.team?.id) setTeamDbId(d.team.id);
+    } finally { if (!silent) setLoading(false); }
+  }
+
+  async function handleLoginSuccess(newAuthState) {
+    onAuthChange(newAuthState);
+    try {
+      const d = await api('get_team', { token: teamToken });
+      setData(d);
+      setTeamDbId(d.team.id);
+    } catch {}
+    setAuthModal(false);
+  }
+
+  async function handleStartSprint(sprintRow, plannedPoints, notes) {
+    await api('start_sprint', { team_id: teamDbId, sprint_id: sprintRow.id, planned_points: plannedPoints, notes: notes || '' }, 'POST');
+    setStartModal(null); loadTeam();
+  }
+
+  async function handleCloseSprint(sprintRow, velocity, notes) {
+    await api('close_sprint', { team_id: teamDbId, sprint_id: sprintRow.id, velocity, notes: notes || '' }, 'POST');
+    setCloseModal(null); loadTeam();
+  }
+
+  async function handleSprintNoteChange(sprintId, notes) {
+    setData(d => ({
+      ...d,
+      sprints: d.sprints.map(s => s.id === sprintId ? { ...s, notes } : s),
+      planned_sprint: d.planned_sprint?.id === sprintId ? { ...d.planned_sprint, notes } : d.planned_sprint,
+    }));
+    try {
+      await api('update_sprint_notes', { team_id: teamDbId, sprint_id: sprintId, notes }, 'POST');
+    } catch (err) { if (!IS_DEMO) alert(err.message); }
+  }
+
+  async function handleAvailChange(memberId, field, value) {
+    setData(d => ({ ...d, members: d.members.map(m => m.id === memberId ? { ...m, [field]: value } : m) }));
+    try {
+      await api('update_member_avail', { team_id: teamDbId, member_id: memberId, field, value }, 'POST');
+      loadTeam(true);
+    } catch (err) { if (!IS_DEMO) alert(err.message); }
+  }
+
+  async function handleHolidayChange(value) {
+    try {
+      await api('set_sprint_holidays', { team_id: teamDbId, holidays: value }, 'POST');
+      const newMaxPto = Math.max(0, data.sprint_business_days - value);
+      const overLimit = data.members.filter(m => (parseFloat(m.pto) || 0) > newMaxPto);
+      if (overLimit.length) {
+        await Promise.all(
+          overLimit.map(m =>
+            api('update_member_avail', { team_id: teamDbId, member_id: m.id, field: 'pto', value: newMaxPto }, 'POST')
+          )
+        );
+      }
+      loadTeam(true);
+    } catch (err) { alert(err.message); }
+  }
+
+  async function handleAddMember() {
+    try { await api('add_member', { team_id: teamDbId }, 'POST'); loadTeam(true); }
+    catch (err) { alert(err.message); }
+  }
+
+  async function handleRemoveMember(memberId) {
+    try { await api('remove_member', { team_id: teamDbId, member_id: memberId }, 'POST'); loadTeam(true); }
+    catch (err) { alert(err.message); }
+  }
+
+  if (loading) return (
+    <>
+      <TopBar showBack={!IS_TEAM_VIEW} backLabel="Teams" onBack={onBack} onHome={onBack} isAuth={isAuth} isMember={isMember} onLogout={onLogout} theme={theme} onThemeToggle={onThemeToggle} />
+      <div className="loading"><div className="spinner" /> Loading…</div>
+    </>
+  );
+  if (!data) return null;
+
+  const { team, sprints, members, planned_sprint, sprint_business_days, current_holidays, avail_pct, calculated_capacity, has_completed_sprints } = data;
+  const canStart         = sprints.filter(s => s.state === 'in_progress').length < 2;
+  const oldestInProgress = sprints.filter(s => s.state === 'in_progress').sort((a, b) => a.id - b.id)[0];
+  const businessDaysAfterHolidays = sprint_business_days - (current_holidays || 0);
+
+  return (
+    <>
+      <TopBar showBack={!IS_TEAM_VIEW} backLabel="Teams" onBack={onBack} onHome={onBack} isAuth={isAuth} isMember={isMember} onLogout={onLogout} theme={theme} onThemeToggle={onThemeToggle}>
+        {isPublic && <button className="btn btn-ghost btn-sm" onClick={() => setAuthModal(true)}>Log in</button>}
+        {isAuth && !IS_DEMO && <button className="btn btn-ghost btn-sm" onClick={() => setShareModal(true)}>Share</button>}
+        {isAuth && !IS_DEMO && <button className="btn btn-ghost btn-sm" onClick={() => setEditModal(true)}>Settings</button>}
+      </TopBar>
+
+      <div className="main">
+        <div className="page-header" style={{ marginBottom: 8 }}>
+          <div>
+            <div className="page-title">{team.team_name}</div>
+            {(safeUrl(team.link1_url) || safeUrl(team.link2_url)) && (
+              <div className="page-subtitle">
+                {safeUrl(team.link1_url) && <a href={safeUrl(team.link1_url)} target="_blank" rel="noopener noreferrer">{team.link1_text || team.link1_url}</a>}
+                {safeUrl(team.link1_url) && safeUrl(team.link2_url) && <span style={{ margin: '0 8px', color: 'var(--border)' }}>·</span>}
+                {safeUrl(team.link2_url) && <a href={safeUrl(team.link2_url)} target="_blank" rel="noopener noreferrer">{team.link2_text || team.link2_url}</a>}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="tabs">
+          <button className={`tab-btn ${tab === 'sprints' ? 'active' : ''}`} onClick={() => setTab('sprints')}>Sprints</button>
+          {!isPublic && <button className={`tab-btn ${tab === 'availability' ? 'active' : ''}`} onClick={() => setTab('availability')}>Availability</button>}
+        </div>
+
+        {tab === 'sprints' && (
+          <>
+          <SprintVelocityChart sprints={sprints} theme={theme} />
+          <div className="sprint-table-wrap">
+            <table className="sprint-table">
+              <thead>
+                <tr>
+                  {team.cadence_start_date && <th>Dates</th>}
+                  <th>Sprint</th>
+                  <th>Status</th>
+                  {!isPublic && <th>Availability <Tip text="Team availability percentage locked at sprint start, accounting for holidays, PTO, and focus time" /></th>}
+                  {!isPublic && <th>Capacity <Tip text="Suggested story points based on historical velocity and team availability at sprint start" /></th>}
+                  <th>Planned Pts <Tip text="Story points committed to at sprint start" /></th>
+                  <th>Velocity <Tip text="Story points completed during the sprint" /></th>
+                  <th>Completion <Tip text="Percentage of planned points delivered — velocity divided by planned points" /></th>
+                  <th>Notes</th>
+                  {(isAuth || isMember) && <th></th>}
+                </tr>
+              </thead>
+              <tbody>
+                {(isPublic ? sprints.filter(s => s.state !== 'to_be_planned') : sprints).map(s => {
+                  const isPlanned    = s.state === 'to_be_planned';
+                  const isInProgress = s.state === 'in_progress';
+                  const isCompleted  = s.state === 'completed';
+                  const isOldest      = oldestInProgress?.id === s.id;
+                  const lowAvail      = isPlanned && s.avail_pct != null && s.avail_pct < 50;
+                  const completionPct = isCompleted && s.planned_points ? Math.round((s.velocity / s.planned_points) * 100) : null;
+                  return (
+                    <tr key={s.id} className={isPlanned ? 'row-planned' : isInProgress ? 'row-in-progress' : 'row-completed'}>
+                      {team.cadence_start_date && <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{s.date_range || '—'}</td>}
+                      <td style={{ fontWeight: isInProgress ? 600 : 400 }}>{s.sprint_name}</td>
+                      <td>
+                        {isPlanned    && <span className="sprint-badge sprint-badge-planned">To Plan</span>}
+                        {isInProgress && <span className="sprint-badge sprint-badge-progress">In Progress</span>}
+                        {isCompleted  && <span className="sprint-badge sprint-badge-completed">Done</span>}
+                      </td>
+                      {!isPublic && <td>
+                        {s.avail_pct != null ? (
+                          <span>
+                            {fmtPct(s.avail_pct)}
+                            {lowAvail && <Tip text="Low availability — below 50%"><span className="avail-warning" style={{ marginLeft: 6 }}>⚠</span></Tip>}
+                          </span>
+                        ) : '—'}
+                      </td>}
+                      {!isPublic && <td>{s.calculated_capacity != null ? Math.round(s.calculated_capacity) : '—'}</td>}
+                      <td>{s.planned_points != null ? s.planned_points : '—'}</td>
+                      <td>{isCompleted ? s.velocity : '—'}</td>
+                      <td>{completionPct !== null ? <strong style={{ color: completionColor(completionPct) }}>{completionPct}%</strong> : '—'}</td>
+                      <td className="col-sprint-notes">
+                        {(isCompleted || isPublic) ? (
+                          s.notes
+                            ? <span className="sprint-note-text" title={s.notes}>{s.notes}</span>
+                            : <span style={{ color: 'var(--text-muted)' }}>—</span>
+                        ) : (
+                          <SprintNoteInput sprintId={s.id} initialValue={s.notes} onCommit={handleSprintNoteChange} disabled={!isAuth} />
+                        )}
+                      </td>
+                      {(isAuth || isMember) && (
+                        <td>
+                          <div className="sprint-actions">
+                            {isAuth && isPlanned && (
+                              !canStart ? (
+                                <Tip text="Close an in-progress sprint first">
+                                  <button className="btn btn-primary btn-sm" disabled style={{ pointerEvents: 'none' }}>Start</button>
+                                </Tip>
+                              ) : (
+                                <button className="btn btn-primary btn-sm" onClick={() => setStartModal(s)}>Start</button>
+                              )
+                            )}
+                            {isAuth && isInProgress && isOldest && (
+                              <button className="btn btn-success btn-sm" onClick={() => setCloseModal(s)}>Close</button>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          </>
+        )}
+
+        {tab === 'availability' && (
+          <div>
+            <div className="avail-panel">
+            <div className="avail-context-bar">
+              <div className="avail-context-item">
+                <div className="avail-context-label">Sprint in Planning</div>
+                <div className="avail-context-value">{planned_sprint?.sprint_name || '—'}</div>
+                {team.cadence_start_date && planned_sprint?.date_range && (
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>{planned_sprint.date_range}</div>
+                )}
+              </div>
+              <div className="avail-context-item">
+                <div className="avail-context-label">Sprint Business Days <Tip text="Number of working days in a standard sprint" /></div>
+                <div className="avail-context-value">{sprint_business_days}</div>
+              </div>
+              <div className="avail-context-holidays">
+                <label>Holidays</label>
+                <select value={current_holidays || 0} onChange={e => handleHolidayChange(parseFloat(e.target.value))} disabled={!isAuth && !isMember}>
+                  {halfDayOptions(sprint_business_days).map(v => <option key={v} value={v}>{v}</option>)}
+                </select>
+              </div>
+              <div className="avail-context-item">
+                <div className="avail-context-label">Working Days <Tip text="Working days in this sprint after company holidays" /></div>
+                <div className="avail-context-value highlight">{businessDaysAfterHolidays}</div>
+              </div>
+              <div className="avail-context-item">
+                <div className="avail-context-label">Team Availability <Tip text="Overall team availability as a percentage, accounting for each member's holidays, PTO, and focus time" /></div>
+                <div className="avail-context-value highlight">{avail_pct != null ? fmtPct(avail_pct) : '—'}</div>
+              </div>
+              <div className="avail-context-item">
+                <div className="avail-context-label">Calculated Capacity <Tip text="Suggested story points to commit to, based on historical velocity normalized to current team availability" /></div>
+                <div className="avail-context-value highlight">{calculated_capacity != null ? Math.round(calculated_capacity) : '—'}</div>
+              </div>
+            </div>
+            {planned_sprint && (
+              <div className="avail-sprint-notes-bar">
+                <span className="avail-notes-label">Sprint Notes</span>
+                <SprintNoteInput
+                  sprintId={planned_sprint.id}
+                  initialValue={planned_sprint.notes}
+                  onCommit={handleSprintNoteChange}
+                  disabled={!isAuth && !isMember}
+                  placeholder="Add sprint notes…"
+                />
+              </div>
+            )}
+            </div>
+
+            <div className="avail-table-wrap">
+              <table className="avail-table">
+                <thead>
+                  <tr>
+                    <th className="col-name">Name</th>
+                    <th>Role</th>
+                    <th className="col-halfday">Holidays</th>
+                    <th className="col-halfday">PTOs</th>
+                    <th className="col-focus">Focus %</th>
+                    <th className="col-notes">Notes</th>
+                    {isAuth && <th></th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {members.map(m => {
+                    const maxPto = Math.max(0, sprint_business_days - (parseFloat(m.holidays) || 0));
+                    const maxHol = Math.max(0, sprint_business_days - (parseFloat(m.pto) || 0));
+                    return (
+                      <tr key={m.id}>
+                        <td className="col-name">
+                          <input type="text" value={m.name || ''} placeholder="Name" disabled={!isAuth && !isMember}
+                            onChange={e => handleAvailChange(m.id, 'name', e.target.value)}
+                            onBlur={e => !IS_DEMO && api('update_member_avail', { team_id: teamDbId, member_id: m.id, field: 'name', value: e.target.value }, 'POST').catch(() => {})}
+                          />
+                        </td>
+                        <td>
+                          <select value={m.role || 'Developer'} disabled={!isAuth && !isMember} onChange={e => handleAvailChange(m.id, 'role', e.target.value)}>
+                            <option>Developer</option>
+                            <option>QA</option>
+                            {data.custom_roles?.map(r => <option key={r}>{r}</option>)}
+                            { /* TODO build the handler to add a role in the DB
+                              <option value="__add__">+ Add role…</option>
+                              */}
+                          </select>
+                        </td>
+                        <td className="col-halfday">
+                          <select value={parseFloat(m.holidays) || 0} disabled={!isAuth && !isMember} onChange={e => handleAvailChange(m.id, 'holidays', parseFloat(e.target.value))}>
+                            {halfDayOptions(maxHol).map(v => <option key={v} value={v}>{v}</option>)}
+                          </select>
+                        </td>
+                        <td className="col-halfday">
+                          <select value={parseFloat(m.pto) || 0} disabled={!isAuth && !isMember} onChange={e => handleAvailChange(m.id, 'pto', parseFloat(e.target.value))}>
+                            {halfDayOptions(maxPto).map(v => <option key={v} value={v}>{v}</option>)}
+                          </select>
+                        </td>
+                        <td className="col-focus">
+                          <select value={m.focus_pct ?? 80} disabled={!isAuth && !isMember} onChange={e => handleAvailChange(m.id, 'focus_pct', parseInt(e.target.value))}>
+                            {[10,20,30,40,50,60,70,75,80,85,90,95,100].map(v => <option key={v} value={v}>{v}%</option>)}
+                          </select>
+                        </td>
+                        <td className="col-notes">
+                          <input type="text" value={m.notes || ''} placeholder="Notes" disabled={!isAuth && !isMember}
+                            onChange={e => handleAvailChange(m.id, 'notes', e.target.value)}
+                            onBlur={e => !IS_DEMO && api('update_member_avail', { team_id: teamDbId, member_id: m.id, field: 'notes', value: e.target.value }, 'POST').catch(() => {})}
+                          />
+                        </td>
+                        {isAuth && <td><button className="btn btn-danger btn-sm" onClick={() => handleRemoveMember(m.id)}>×</button></td>}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {isAuth && <div className="avail-add-row"><button className="btn btn-ghost btn-sm" onClick={handleAddMember}>+ Add member</button></div>}
+          </div>
+        )}
+      </div>
+
+      {authModal && <AuthModal urlToken={teamToken} onSuccess={handleLoginSuccess} onClose={() => setAuthModal(false)} />}
+      {shareModal && <ShareModal team={team} onClose={() => setShareModal(false)} onRegeneratePassword={pwd => setData(d => ({ ...d, team: { ...d.team, member_password: pwd } }))} />}
+      {startModal && <StartSprintModal sprintName={startModal.sprint_name} currentNotes={startModal.notes} onSave={(pts, notes) => handleStartSprint(startModal, pts, notes)} onClose={() => setStartModal(null)} />}
+      {closeModal && <CloseSprintModal sprintName={closeModal.sprint_name} plannedPoints={closeModal.planned_points} currentNotes={closeModal.notes} onSave={(v, notes) => handleCloseSprint(closeModal, v, notes)} onClose={() => setCloseModal(null)} />}
+      {editModal && (
+        <TeamModal
+          team={team}
+          hasCompletedSprints={has_completed_sprints}
+          onSave={() => { setEditModal(false); loadTeam(); }}
+          onClose={() => setEditModal(false)}
+        />
+      )}
+    </>
+  );
+}
+
+// ── App ───────────────────────────────────────────────────────────────────────
+function App() {
+  const [authState, setAuthState] = useState('loading');
+  const [route, setRoute]         = useState(getRouteFromPath);
+  const [theme, setTheme]         = useState(() => localStorage.getItem('pace_theme') || 'dark');
+
+  useEffect(() => { document.documentElement.setAttribute('data-theme', theme); localStorage.setItem('pace_theme', theme); }, [theme]);
+  const toggleTheme = () => setTheme(t => t === 'dark' ? 'light' : 'dark');
+
+  useEffect(() => {
+    const handler = () => setRoute(getRouteFromPath());
+    window.addEventListener('hashchange', handler);
+    return () => window.removeEventListener('hashchange', handler);
+  }, []);
+
+  useEffect(() => {
+    if (IS_DEMO) {
+      api('login', { username: 'demo', password: 'demo' }, 'POST').then(() => setAuthState('user')).catch(() => setAuthState('user'));
+      return;
+    }
+    if (IS_TEAM_VIEW) {
+      if (MEMBER_KEY) {
+        api('member_login', { url_token: TEAM_TOKEN, password: MEMBER_KEY }, 'POST')
+          .then(() => {
+            const u = new URL(window.location.href);
+            u.searchParams.delete('key');
+            window.history.replaceState({}, '', u.toString());
+            setAuthState('member');
+          })
+          .catch(() => setAuthState('public'));
+        return;
+      }
+      Promise.all([
+        api('session').catch(() => ({ logged_in: false })),
+        api('member_session', { url_token: TEAM_TOKEN }).catch(() => ({ ok: false })),
+      ]).then(([sess, memberSess]) => {
+        if (sess.logged_in) setAuthState('user');
+        else if (memberSess.ok) setAuthState('member');
+        else setAuthState('public');
+      });
+      return;
+    }
+    api('session').then(d => setAuthState(d.logged_in ? 'user' : 'none')).catch(() => setAuthState('none'));
+  }, []);
+
+  function navigate(view, teamToken = null, tab = 'sprints') {
+    pushRoute(view, teamToken, tab);
+    setRoute({ view, teamToken, tab });
+  }
+
+  function handleLogout() {
+    api('logout', {}, 'POST').then(() => { setAuthState('none'); navigate('list'); });
+  }
+
+  if (authState === 'loading') return <div className="centered muted">Loading…</div>;
+
+  if (IS_TEAM_VIEW) {
+    return (
+      <TeamPage
+        teamToken={TEAM_TOKEN}
+        initialTab="sprints"
+        isAuth={authState === 'user'}
+        isMember={authState === 'member'}
+        isPublic={authState === 'public'}
+        onAuthChange={setAuthState}
+        onBack={null}
+        onLogout={() => api('logout', {}, 'POST').then(() => setAuthState('public'))}
+        theme={theme}
+        onThemeToggle={toggleTheme}
+      />
+    );
+  }
+
+  if (authState === 'none') return <LoginPage onLogin={() => setAuthState('user')} theme={theme} onThemeToggle={toggleTheme} />;
+
+  if (route.view === 'team' && route.teamToken) {
+    return <TeamPage teamToken={route.teamToken} initialTab={route.tab || 'sprints'} isAuth={true} isMember={false} isPublic={false} onAuthChange={null} onBack={() => navigate('list')} onLogout={handleLogout} theme={theme} onThemeToggle={toggleTheme} />;
+  }
+
+  return <TeamListPage onOpen={token => navigate('team', token, 'sprints')} onLogout={handleLogout} theme={theme} onThemeToggle={toggleTheme} />;
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
