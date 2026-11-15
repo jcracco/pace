@@ -19,6 +19,10 @@ define('IS_DEMO_DOMAIN', 'demo.yourdomain.com');
 // Generate with: php -r "echo bin2hex(random_bytes(24));"
 define('ADMIN_TOKEN', 'replace_with_a_random_token');
 
+// Jira integration — AES-256-CBC key for encrypting stored API tokens
+// Generate with: php -r "echo bin2hex(random_bytes(16));"
+define('JIRA_ENCRYPTION_KEY', 'replace_with_32_char_random_string');
+
 // Umami analytics (optional — set UMAMI_ENABLED to false to disable)
 define('UMAMI_ENABLED',    false);
 define('UMAMI_WEBSITE_ID', '');

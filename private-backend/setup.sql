@@ -34,6 +34,13 @@ CREATE TABLE teams (
     starting_sprint_year    SMALLINT     NULL,
     starting_sprint_number  TINYINT      NOT NULL DEFAULT 1,
     velocity_window         TINYINT      NOT NULL DEFAULT 5,
+    jira_connected          TINYINT(1)   NOT NULL DEFAULT 0,
+    jira_domain             VARCHAR(255) NULL,
+    jira_email              VARCHAR(255) NULL,
+    jira_api_token          TEXT         NULL,
+    jira_board_id           VARCHAR(50)  NULL,
+    jira_sp_field           VARCHAR(50)  NULL DEFAULT 'customfield_10016',
+    jira_synced_at          TIMESTAMP    NULL,
     created_at              TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,
     updated_at              TIMESTAMP    DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -45,6 +52,7 @@ CREATE TABLE sprints (
     team_id          INT          NOT NULL,
     sprint_year      SMALLINT     NULL,
     sprint_number    TINYINT      NOT NULL,
+    sprint_name     VARCHAR(255)  NULL,
     state            ENUM('to_be_planned','in_progress','completed') NOT NULL DEFAULT 'to_be_planned',
     -- Set when sprint is started (locked values)
     planned_points   INT          NULL,
@@ -55,6 +63,13 @@ CREATE TABLE sprints (
     -- Set when sprint is closed
     velocity         INT          NULL,
     notes            TEXT         NULL,
+    jira_sprint_id   VARCHAR(50)  NULL,
+    jira_state       VARCHAR(20)  NULL,
+    avail_locked     TINYINT(1)   NOT NULL DEFAULT 0,
+    jira_synced_at   TIMESTAMP    NULL,
+    sprint_business_days    TINYINT      NULL,
+    jira_start_date         DATE         NULL,
+    jira_end_date           DATE         NULL,
     created_at       TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,
     updated_at       TIMESTAMP    DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE

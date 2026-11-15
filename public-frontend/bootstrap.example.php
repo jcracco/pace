@@ -8,3 +8,4 @@ require_once PRIVATE_PATH . 'config.php';
 require_once PRIVATE_PATH . 'db.php';
 require_once PRIVATE_PATH . 'auth.php';
 require_once PRIVATE_PATH . 'words.php';
+require_once PRIVATE_PATH . 'jira.php';

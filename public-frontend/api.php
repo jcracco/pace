@@ -165,17 +165,23 @@ if ($action === 'get_team') {
     $id = (int)$team['id'];
     $sprints      = build_sprint_list($team);
     $members      = get_members($id);
-    $sprintBD     = (int)$team['sprint_duration_weeks'] * 5;
-    $holidays     = get_planned_holidays($id);
+    $customRoles  = get_custom_roles($id);
+
+    $plannedRow  = null;
+    $plannedRows = array_values(array_filter($sprints, fn($s) => $s['state'] === 'to_be_planned'));
+    if (!empty($plannedRows)) {
+        usort($plannedRows, fn($a, $b) => strcmp($a['jira_start_date'] ?? '', $b['jira_start_date'] ?? ''));
+        $plannedRow = $plannedRows[0];
+    }
+
+    $sprintBD = ($plannedRow && !empty($plannedRow['sprint_business_days']))
+        ? (int)$plannedRow['sprint_business_days']
+        : (int)$team['sprint_duration_weeks'] * 5;
+
+    $holidays         = get_planned_holidays($id);
     $completedSprints = get_completed_sprints($id);
     [$avail_pct, $calc_cap] = compute_availability($members, $sprintBD, $holidays, $completedSprints, (int)$team['velocity_window']);
-    $customRoles  = get_custom_roles($id);
     $hasCompleted = count($completedSprints) > 0;
-
-    $plannedRow = null;
-    foreach ($sprints as $s) {
-        if ($s['state'] === 'to_be_planned') { $plannedRow = $s; break; }
-    }
 
     respond([
         'team'                 => $team,
@@ -187,8 +193,13 @@ if ($action === 'get_team') {
         'avail_pct'            => $avail_pct,
         'calculated_capacity'  => $calc_cap,
         'custom_roles'         => $customRoles,
-        'has_completed_sprints'=> $hasCompleted,
+        'has_completed_sprints' => $hasCompleted,
+        'has_estimated_avail'   => (bool)$db->query(
+            "SELECT COUNT(*) FROM sprints WHERE team_id = {$id} AND state = 'completed' AND avail_locked = 1 AND locked_avail_pct = 80"
+        )->fetchColumn(),
         'is_owner'             => $isOwner,
+        'jira_connected'       => (bool)$team['jira_connected'],
+        'jira_synced_at'       => $team['jira_synced_at'],
     ]);
 }
 
@@ -465,6 +476,266 @@ if ($action === 'set_sprint_holidays' && $method === 'POST') {
 }
 
 // ---------------------------------------------------------------------------
+// JIRA INTEGRATION
+// ---------------------------------------------------------------------------
+
+if ($action === 'test_jira_connection' && $method === 'POST') {
+    require_login();
+    $body     = json_decode(file_get_contents('php://input'), true) ?? [];
+    $domain   = trim($body['domain'] ?? '');
+    $email    = trim($body['email'] ?? '');
+    $token    = trim($body['token'] ?? '');
+    $board_id = trim($body['board_id'] ?? '');
+
+    if (!$domain || !$email || !$token || !$board_id) {
+        respond_error('All Jira connection fields are required');
+    }
+
+    $result = jira_test_connection($domain, $email, $token, $board_id);
+    if (!$result['ok']) respond_error($result['error'] ?? 'Connection failed', 400);
+    respond($result);
+}
+
+if ($action === 'save_jira_connection' && $method === 'POST') {
+    require_login();
+    if ($demo) respond_error('Demo mode — changes are not saved', 403);
+
+    $body     = json_decode(file_get_contents('php://input'), true) ?? [];
+    $id       = (int)($body['id'] ?? 0);
+    $domain   = trim($body['domain'] ?? '');
+    $email    = trim($body['email'] ?? '');
+    $token    = trim($body['token'] ?? '');
+    $board_id = trim($body['board_id'] ?? '');
+
+    if (!$domain || !$email || !$board_id) {
+        respond_error('Jira domain, email, and board ID are required');
+    }
+
+    $db   = get_db();
+    $stmt = $db->prepare('SELECT id FROM teams WHERE user_id = ? AND jira_board_id = ? AND id != ?');
+    $stmt->execute([current_user_id(), $board_id, $id]);
+    if ($stmt->fetch()) {
+        respond_error('This Jira board is already connected to another team');
+    }
+
+    $existingTeam   = get_team_for_user($id);
+    $encryptedToken = $token ? jira_encrypt_token($token) : $existingTeam['jira_api_token'];
+
+    $tempTeam = [
+        'jira_domain'    => $domain,
+        'jira_email'     => $email,
+        'jira_api_token' => $encryptedToken,
+        'jira_board_id'  => $board_id,
+        'jira_sp_field'  => $existingTeam['jira_sp_field'] ?? 'customfield_10016',
+    ];
+    $sp_field = jira_detect_sp_field($tempTeam);
+
+    get_db()->prepare('
+        UPDATE teams SET
+            jira_connected = 1,
+            jira_domain    = ?,
+            jira_email     = ?,
+            jira_api_token = ?,
+            jira_board_id  = ?,
+            jira_sp_field  = ?
+        WHERE id = ?
+    ')->execute([$domain, $email, $encryptedToken, $board_id, $sp_field, $id]);
+
+    respond(['ok' => true, 'sp_field' => $sp_field]);
+}
+
+if ($action === 'sync_jira' && $method === 'POST') {
+    require_login();
+    if ($demo) respond_error('Demo mode — changes are not saved', 403);
+
+    $body         = json_decode(file_get_contents('php://input'), true) ?? [];
+    $id           = (int)($body['id'] ?? 0);
+    $import_count = (int)($body['import_count'] ?? 5);
+    get_team_for_user($id);
+
+    $db   = get_db();
+    $stmt = $db->prepare('SELECT * FROM teams WHERE id = ?');
+    $stmt->execute([$id]);
+    $team = $stmt->fetch();
+
+    $jiraSprints = jira_get_sprints($team);
+    if (isset($jiraSprints['error'])) {
+        respond_error($jiraSprints['error']);
+    }
+
+    $changes    = [];
+    $stateMap   = ['closed' => 'completed', 'active' => 'in_progress', 'future' => 'to_be_planned'];
+    $fallbackBd = (int)$team['sprint_duration_weeks'] * 5;
+
+    // Determine which closed sprints to import (most recent N)
+    $closedJira = array_values(array_filter($jiraSprints, fn($js) => ($js['state'] ?? '') === 'closed'));
+    usort($closedJira, fn($a, $b) => $a['id'] - $b['id']);
+    $sliced           = $import_count > 0 ? array_slice($closedJira, -$import_count) : $closedJira;
+    $allowedClosedIds = [];
+    foreach ($sliced as $js) { $allowedClosedIds[(string)$js['id']] = true; }
+
+    // Find the active sprint to determine which single future sprint to insert
+    $activeSprint = null;
+    foreach ($jiraSprints as $js) {
+        if (($js['state'] ?? '') === 'active') { $activeSprint = $js; break; }
+    }
+
+    $insertableFutureIds = [];
+    if ($activeSprint !== null) {
+        $futureAfterActive = array_values(array_filter(
+            $jiraSprints,
+            fn($js) => ($js['state'] ?? '') === 'future' && $js['id'] > $activeSprint['id']
+        ));
+        usort($futureAfterActive, fn($a, $b) => $a['id'] - $b['id']);
+        foreach (array_slice($futureAfterActive, 0, 2) as $fjs) {
+            $insertableFutureIds[(string)$fjs['id']] = true;
+        }
+    }
+
+    // Count weekdays (Mon–Fri) from start up to but not including end date
+    $countWeekdays = function(string $start, string $end): int {
+        $s = new DateTime(substr($start, 0, 10));
+        $e = new DateTime(substr($end, 0, 10));
+        $days = 0;
+        while ($s < $e) {
+            if ((int)$s->format('N') < 6) $days++;
+            $s->modify('+1 day');
+        }
+        return $days;
+    };
+
+    foreach ($jiraSprints as $js) {
+        $jiraId    = (string)$js['id'];
+        $jiraState = $js['state'] ?? '';
+        $paceState = $stateMap[$jiraState] ?? 'to_be_planned';
+        $jiraName  = $js['name'] ?? $jiraId;
+
+        $startDate = isset($js['startDate']) ? substr($js['startDate'], 0, 10) : null;
+        $endDate   = isset($js['endDate'])   ? substr($js['endDate'],   0, 10) : null;
+        $sprintBd  = ($startDate && $endDate) ? $countWeekdays($startDate, $endDate) : $fallbackBd;
+
+        $stmt = $db->prepare('SELECT * FROM sprints WHERE team_id = ? AND jira_sprint_id = ?');
+        $stmt->execute([$id, $jiraId]);
+        $existing = $stmt->fetch();
+
+        if (!$existing) {
+            if ($jiraState === 'closed' && !isset($allowedClosedIds[$jiraId])) continue;
+            if ($jiraState === 'future' && !isset($insertableFutureIds[$jiraId])) continue;
+
+            $planned          = null;
+            $velocity         = null;
+            $availLocked      = 0;
+            $lockedAvailPct   = null;
+            if ($jiraState === 'closed') {
+                $pts = jira_get_sprint_points($team, $jiraId);
+                if (!isset($pts['error'])) {
+                    $planned  = (int)$pts['planned'];
+                    $velocity = (int)$pts['velocity'];
+                }
+                $availLocked    = 1;
+                $lockedAvailPct = 80; // historical availability unknown; use 80% as default
+            } elseif ($jiraState === 'active') {
+                $pts = jira_get_sprint_points($team, $jiraId);
+                if (!isset($pts['error'])) {
+                    $planned = (int)$pts['planned'];
+                }
+                $lockedAvailPct = 80; // historical availability unknown; use 80% as default
+            } elseif ($jiraState === 'future') {
+                $pts = jira_get_sprint_points($team, $jiraId);
+                if (!isset($pts['error'])) {
+                    $planned = (int)$pts['planned'];
+                }
+            }
+
+            $db->prepare('
+                INSERT INTO sprints
+                    (team_id, sprint_year, sprint_number, state, planned_points, velocity,
+                     avail_locked, locked_avail_pct, jira_sprint_id, jira_state, jira_synced_at,
+                     sprint_business_days, jira_start_date, jira_end_date, sprint_name)
+                VALUES (?, NULL, 0, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?)
+            ')->execute([$id, $paceState, $planned, $velocity, $availLocked, $lockedAvailPct, $jiraId, $jiraState,
+                         $sprintBd, $startDate, $endDate, $jiraName]);
+
+            $desc = "{$jiraName}: inserted as {$paceState}";
+            if ($jiraState === 'closed' && $planned !== null) {
+                $desc .= ", planned={$planned}, velocity={$velocity}";
+            } elseif ($jiraState === 'active' && $planned !== null) {
+                $desc .= ", planned={$planned}";
+            }
+            $changes[] = $desc;
+
+        } else {
+            $oldJiraState = $existing['jira_state'] ?? '';
+            if ($oldJiraState === $jiraState) {
+                // Refresh planned_points for future sprints on every sync
+                if ($jiraState === 'future') {
+                    $pts = jira_get_sprint_points($team, $jiraId);
+                    if (!isset($pts['error'])) {
+                        $db->prepare('UPDATE sprints SET planned_points = ?, jira_synced_at = NOW() WHERE id = ?')
+                           ->execute([(int)$pts['planned'], (int)$existing['id']]);
+                    }
+                }
+                continue;
+            }
+
+            if ($oldJiraState === 'future' && $jiraState === 'active') {
+                $pts     = jira_get_sprint_points($team, $jiraId);
+                $planned = (!isset($pts['error'])) ? (int)$pts['planned'] : null;
+
+                $members  = get_members($id);
+                $existBd  = ($existing['sprint_business_days'] ?? 0) ?: $fallbackBd;
+                $holidays = get_planned_holidays($id);
+                $completed = get_completed_sprints($id);
+                [$avail, $cap] = compute_availability($members, $existBd, $holidays, $completed, (int)$team['velocity_window']);
+
+                $db->prepare('
+                    UPDATE sprints SET
+                        state            = ?,
+                        jira_state       = ?,
+                        sprint_name      = ?,
+                        planned_points   = ?,
+                        locked_avail_pct = ?,
+                        locked_capacity  = ?,
+                        avail_locked     = 1,
+                        jira_synced_at   = NOW()
+                    WHERE id = ?
+                ')->execute(['in_progress', 'active', $jiraName, $planned, $avail, $cap, (int)$existing['id']]);
+
+                $desc = "{$jiraName}: future → in_progress";
+                if ($planned !== null) $desc .= ", planned={$planned}";
+                $changes[] = $desc;
+
+            } elseif ($oldJiraState === 'active' && $jiraState === 'closed') {
+                $pts      = jira_get_sprint_points($team, $jiraId);
+                $velocity = (!isset($pts['error'])) ? (int)$pts['velocity'] : null;
+
+                $db->prepare('
+                    UPDATE sprints SET
+                        state          = ?,
+                        jira_state     = ?,
+                        velocity       = ?,
+                        jira_synced_at = NOW()
+                    WHERE id = ?
+                ')->execute(['completed', 'closed', $velocity, (int)$existing['id']]);
+
+                $desc = "{$jiraName}: in_progress → completed";
+                if ($velocity !== null) $desc .= ", velocity={$velocity}";
+                $changes[] = $desc;
+            }
+            // No other state transitions are valid
+        }
+    }
+
+    // Remove the manual placeholder sprint created at team setup (before first sync)
+    $db->prepare('DELETE FROM sprints WHERE team_id = ? AND jira_sprint_id IS NULL AND state = ?')
+       ->execute([$id, 'to_be_planned']);
+
+    $db->prepare('UPDATE teams SET jira_synced_at = NOW() WHERE id = ?')->execute([$id]);
+
+    respond(['ok' => true, 'synced_at' => date('c'), 'changes' => $changes]);
+}
+
+// ---------------------------------------------------------------------------
 // HELPERS
 // ---------------------------------------------------------------------------
 
@@ -586,8 +857,10 @@ function build_sprint_list(array $team): array {
     foreach ($rows as $row) {
         $result[] = [
             'id'                  => (int)$row['id'],
-            'sprint_name'         => sprint_name($team, $row['sprint_year'], $row['sprint_number']),
-            'date_range'          => sprint_date_range($team, $row['sprint_year'], $row['sprint_number']),
+            'sprint_name'         => $row['sprint_name'] ?? sprint_name($team, $row['sprint_year'], $row['sprint_number']),
+            'date_range'          => ($row['jira_start_date'] && $row['jira_end_date'])
+                ? (new DateTime($row['jira_start_date']))->format('M j') . ' – ' . (new DateTime($row['jira_end_date']))->format('M j')
+                : sprint_date_range($team, $row['sprint_year'], $row['sprint_number']),
             'state'               => $row['state'],
             'avail_pct'           => $row['state'] === 'to_be_planned' ? null : (float)($row['locked_avail_pct'] ?? 0),
             'calculated_capacity' => $row['state'] === 'to_be_planned' ? null : (float)($row['locked_capacity'] ?? 0),
@@ -595,14 +868,20 @@ function build_sprint_list(array $team): array {
             'velocity'            => $row['velocity'] !== null ? (int)$row['velocity'] : null,
             'sprint_year'         => $row['sprint_year'],
             'sprint_number'       => (int)$row['sprint_number'],
-            'notes'               => $row['notes'],
+            'notes'                => $row['notes'],
+            'sprint_business_days' => $row['sprint_business_days'] !== null ? (int)$row['sprint_business_days'] : null,
+            'jira_sprint_id'       => $row['jira_sprint_id'] ?? null,
+            'jira_start_date'     => $row['jira_start_date'] ?? null,
+            'jira_end_date'       => $row['jira_end_date'] ?? null,
         ];
     }
 
     // Attach live availability to the to_be_planned row
     foreach ($result as &$s) {
         if ($s['state'] === 'to_be_planned') {
-            $sprintBD    = (int)$team['sprint_duration_weeks'] * 5;
+            $sprintBD    = !empty($s['sprint_business_days'])
+                ? (int)$s['sprint_business_days']
+                : (int)$team['sprint_duration_weeks'] * 5;
             $holidays    = get_planned_holidays((int)$team['id']);
             $members     = get_members((int)$team['id']);
             $completedDB = get_completed_sprints((int)$team['id']);
@@ -618,9 +897,12 @@ function build_sprint_list(array $team): array {
         $oa = $order[$a['state']] ?? 3;
         $ob = $order[$b['state']] ?? 3;
         if ($oa !== $ob) return $oa - $ob;
-        if ($a['state'] === 'completed') return $b['id'] - $a['id'];
-        if ($a['state'] === 'in_progress') return $b['id'] - $a['id'];
-        return $a['id'] - $b['id'];
+        if ($a['state'] === 'in_progress') return $a['id'] - $b['id']; // oldest first
+        // to_be_planned and completed: newest first
+        if ($a['jira_start_date'] && $b['jira_start_date']) {
+            return strcmp($b['jira_start_date'], $a['jira_start_date']);
+        }
+        return $b['id'] - $a['id'];
     });
 
     return $result;
@@ -645,7 +927,7 @@ function get_planned_sprint_data(int $team_id): array {
     [$avail, $cap] = compute_availability($members, $sprintBD, $holidays, $completed, (int)$team['velocity_window']);
 
     return [
-        'sprint_name'        => sprint_name($team, $planned['sprint_year'], $planned['sprint_number']),
+        'sprint_name'        => $planned['sprint_name'] ?? sprint_name($team, $planned['sprint_year'], $planned['sprint_number']),
         'avail_pct'          => $avail,
         'calculated_capacity'=> $cap,
     ];

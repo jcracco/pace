@@ -79,7 +79,8 @@ const LogOut   = ({ size = 24 }) => <LucideIcon size={size}><path d="M9 21H5a2 2
 const Settings = ({ size = 24 }) => <LucideIcon size={size}><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></LucideIcon>;
 const Sun      = ({ size = 24 }) => <LucideIcon size={size}><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></LucideIcon>;
 const Moon     = ({ size = 24 }) => <LucideIcon size={size}><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></LucideIcon>;
-const Check    = ({ size = 24 }) => <LucideIcon size={size}><polyline points="20 6 9 17 4 12"/></LucideIcon>;
+const Check     = ({ size = 24 }) => <LucideIcon size={size}><polyline points="20 6 9 17 4 12"/></LucideIcon>;
+const RefreshCw = ({ size = 24 }) => <LucideIcon size={size}><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></LucideIcon>;
 
 const IS_DEMO      = window.IS_DEMO;
 const IS_TEAM_VIEW = window.IS_TEAM_VIEW;
@@ -139,6 +140,14 @@ function halfDayOptions(max) {
   return opts;
 }
 
+function formatSyncAge(syncedAt) {
+  const diff = Math.floor((Date.now() - new Date(syncedAt).getTime()) / 1000);
+  if (diff < 60)    return 'just now';
+  if (diff < 3600)  return `${Math.floor(diff / 60)} minutes ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} hours ago`;
+  return `${Math.floor(diff / 86400)} days ago`;
+}
+
 function safeUrl(url) {
   if (!url) return null;
   try { const u = new URL(url); return (u.protocol === 'http:' || u.protocol === 'https:') ? url : null; }
@@ -165,6 +174,16 @@ function Tip({ text, children }) {
       )}
     </span>
   );
+}
+
+function capacityGauge(planned, capacity) {
+  if (planned == null || capacity == null || capacity === 0) return null;
+  const ratio = planned / capacity;
+  if (ratio < 0.85)  return { color: 'var(--danger)',  label: 'Significantly under', pct: Math.round(ratio * 100) };
+  if (ratio < 0.95)  return { color: 'var(--warning)', label: 'Slightly under',       pct: Math.round(ratio * 100) };
+  if (ratio <= 1.05) return { color: 'var(--success)', label: 'Good commitment',      pct: Math.round(ratio * 100) };
+  if (ratio <= 1.15) return { color: 'var(--warning)', label: 'Slightly over',        pct: Math.round(ratio * 100) };
+  return                    { color: 'var(--danger)',  label: 'Significantly over',   pct: Math.round(ratio * 100) };
 }
 
 function completionColor(pct) {
@@ -311,9 +330,11 @@ function DeleteConfirmModal({ title, body, onConfirm, onClose }) {
 
 // ── TeamModal ─────────────────────────────────────────────────────────────────
 function TeamModal({ team, hasCompletedSprints, onSave, onClose }) {
-  const editing  = !!team;
-  const locked   = editing && !!hasCompletedSprints;
-  const curYear  = new Date().getFullYear();
+  const editing = !!team;
+  const locked  = editing && !!hasCompletedSprints;
+  const curYear = new Date().getFullYear();
+
+  const [mode, setMode] = useState(team?.jira_connected ? 'jira' : 'manual');
 
   const [form, setForm] = useState(team ? {
     ...team,
@@ -325,11 +346,20 @@ function TeamModal({ team, hasCompletedSprints, onSave, onClose }) {
     sprint_duration_weeks: 2, cadence_start_date: '', use_dates: false,
     starting_sprint_year: curYear, starting_sprint_number: 1,
     velocity_window: 5,
+    jira_domain: '', jira_email: '', jira_token: '', jira_board_id: '',
+    jira_import_count: 5,
   });
-  const [saving, setSaving] = useState(false);
-  const [error, setError]   = useState('');
+
+  const [saving, setSaving]       = useState(false);
+  const [savingMsg, setSavingMsg] = useState('Saving…');
+  const [error, setError]         = useState('');
+  const [jiraTestStatus, setJiraTestStatus] = useState('idle');
+  const [jiraTestResult, setJiraTestResult] = useState(null);
+  const [jiraTestError, setJiraTestError]   = useState('');
+
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
+  // Sprint name options — manual mode only
   const sprintOptions = useMemo(() => {
     const dur = Math.max(1, parseInt(form.sprint_duration_weeks) || 2);
     const perYear = Math.floor(52 / dur);
@@ -370,17 +400,120 @@ function TeamModal({ team, hasCompletedSprints, onSave, onClose }) {
   const previewIdx    = form.use_year ? sprintOptions.findIndex(o => o.year === curYear) : 0;
   const previewLabels = sprintOptions.slice(Math.max(0, previewIdx), Math.max(0, previewIdx) + 2).map(o => o.label);
 
-  async function handleSave() {
-    if (!form.team_name || !form.sprint_duration_weeks) { setError('Team name and sprint duration are required.'); return; }
-    setSaving(true); setError('');
+  async function handleTestJira() {
+    setJiraTestStatus('testing');
     try {
-      const payload = { ...form };
-      if (!form.use_dates) payload.cadence_start_date = '';
-      const action = editing ? 'update_team' : 'create_team';
-      const result = await api(action, { ...payload, id: team?.id }, 'POST');
-      onSave(result.id || team?.id);
-    } catch (err) { setError(err.message); }
-    finally { setSaving(false); }
+      const result = await api('test_jira_connection', {
+        domain:   form.jira_domain,
+        email:    form.jira_email,
+        token:    form.jira_token,
+        board_id: String(form.jira_board_id),
+      }, 'POST');
+      setJiraTestResult(result);
+      setJiraTestStatus('ok');
+      if (mode === 'jira' && !editing) set('team_name', result.board_name);
+    } catch (err) {
+      setJiraTestError(err.message);
+      setJiraTestStatus('error');
+    }
+  }
+
+  async function handleSave() {
+    setError('');
+    if (!form.team_name || !form.sprint_duration_weeks) { setError('Team name and sprint duration are required.'); return; }
+
+    if (mode === 'manual') {
+      setSaving(true); setSavingMsg('Saving…');
+      try {
+        const payload = { ...form };
+        if (!form.use_dates) payload.cadence_start_date = '';
+        const action = editing ? 'update_team' : 'create_team';
+        const result = await api(action, { ...payload, id: team?.id }, 'POST');
+        onSave(result.id || team?.id);
+      } catch (err) { setError(err.message); }
+      finally { setSaving(false); }
+      return;
+    }
+
+    // Jira mode — edit (shared fields + sprint duration + credentials)
+    if (editing) {
+      if (!form.jira_domain || !form.jira_email || !form.jira_board_id) {
+        setError('Jira domain, email, and board ID are required.'); return;
+      }
+      setSaving(true); setSavingMsg('Saving…');
+      try {
+        await api('update_team', { ...form, id: team.id }, 'POST');
+        await api('save_jira_connection', {
+          id:       team.id,
+          domain:   form.jira_domain,
+          email:    form.jira_email,
+          token:    form.jira_token || '',
+          board_id: String(form.jira_board_id),
+        }, 'POST');
+        onSave(team.id);
+      } catch (err) { setError(err.message); }
+      finally { setSaving(false); }
+      return;
+    }
+
+    // Jira mode — create
+    if (!form.jira_domain || !form.jira_email || !form.jira_token || !form.jira_board_id) {
+      setError('All Jira connection fields are required.'); return;
+    }
+    if (isNaN(parseInt(form.jira_board_id, 10))) { setError('Board ID must be a number.'); return; }
+    if (jiraTestStatus !== 'ok') { setError('Please test the Jira connection before saving.'); return; }
+
+    setSaving(true);
+    let createdId = null;
+
+    try {
+      setSavingMsg('Creating team…');
+      const result = await api('create_team', {
+        ...form,
+        jira_mode:              true,
+        starting_sprint_number: 1,
+        starting_sprint_year:   null,
+        sprint_prefix:          'Sprint',
+        use_year:               0,
+        number_format:          'xx',
+      }, 'POST');
+      createdId = result.id;
+    } catch (err) {
+      setError(err.message);
+      setSaving(false);
+      return;
+    }
+
+    try {
+      setSavingMsg('Saving Jira connection…');
+      await api('save_jira_connection', {
+        id:       createdId,
+        domain:   form.jira_domain,
+        email:    form.jira_email,
+        token:    form.jira_token,
+        board_id: String(form.jira_board_id),
+      }, 'POST');
+    } catch (err) {
+      await api('delete_team', { id: createdId }, 'POST').catch(() => {});
+      setError(err.message);
+      setSaving(false);
+      return;
+    }
+
+    try {
+      setSavingMsg('Importing sprint history from Jira…');
+      await api('sync_jira', {
+        id:           createdId,
+        import_count: form.jira_import_count || 5,
+      }, 'POST');
+    } catch (err) {
+      setError('Team created but sprint import failed. Open the team and use the Sync button to retry.');
+      setSaving(false);
+      return;
+    }
+
+    onSave(createdId);
+    setSaving(false);
   }
 
   useEffect(() => {
@@ -388,6 +521,29 @@ function TeamModal({ team, hasCompletedSprints, onSave, onClose }) {
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, []);
+
+  const velocityWindowField = (
+    <div className="form-group">
+      <label className="form-label">Velocity Average Window</label>
+      <div className="chart-window-toggle" style={{ marginTop: 4 }}>
+        {[[5,'5'],[7,'7'],[12,'12'],[0,'All']].map(([w, label]) => (
+          <button key={w} type="button" className={`chart-window-btn${form.velocity_window === w ? ' active' : ''}`} onClick={() => set('velocity_window', w)}>{label}</button>
+        ))}
+      </div>
+      <div className="form-hint" style={{ marginTop: 6 }}>Number of past sprints used to compute capacity. Default: 5</div>
+    </div>
+  );
+
+  const sprintDurationField = (
+    <div className="form-group">
+      <label className="form-label">Sprint Duration (weeks) <span className="required">*</span></label>
+      <input className="form-input" type="number" min="1" max="8"
+        value={form.sprint_duration_weeks}
+        onChange={e => set('sprint_duration_weeks', e.target.value)}
+        placeholder="e.g. 2" />
+      {mode === 'jira' && <div className="form-hint">Used as fallback when Jira sprint dates are unavailable.</div>}
+    </div>
+  );
 
   return (
     <div className="modal-overlay">
@@ -397,12 +553,94 @@ function TeamModal({ team, hasCompletedSprints, onSave, onClose }) {
           <button className="modal-close" onClick={onClose}>×</button>
         </div>
         <div className="modal-body">
-          {error && <div className="error-msg" style={{ marginBottom: 16 }}>{error}</div>}
 
-          <div className="form-group">
-            <label className="form-label">Team Name <span className="required">*</span></label>
-            <input className="form-input" maxLength={100} value={form.team_name} onChange={e => set('team_name', e.target.value)} placeholder="e.g. Team Phoenix" />
+          {/* Mode toggle */}
+          <div style={{ display: 'flex', gap: 8, marginBottom: 20 }}>
+            {['manual', 'jira'].map(m => (
+              <button key={m} type="button"
+                className={mode === m ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'}
+                onClick={() => !editing && setMode(m)}
+                disabled={editing}
+                style={{ flex: 1 }}>
+                {m === 'manual' ? '⚙ Manual' : '🔗 Connect to Jira'}
+              </button>
+            ))}
           </div>
+
+          {/* Jira connection — create mode only, shown above links */}
+          {mode === 'jira' && !editing && (<>
+            <div className="form-section-title">Jira Connection</div>
+            <div className="form-group">
+              <label className="form-label">Jira Domain <span className="required">*</span></label>
+              <input className="form-input" value={form.jira_domain || ''}
+                onChange={e => { set('jira_domain', e.target.value); setJiraTestStatus('idle'); }}
+                placeholder="yourcompany.atlassian.net" />
+              <div className="form-hint">No https:// — just the domain</div>
+            </div>
+            <div className="form-row">
+              <div className="form-group">
+                <label className="form-label">Jira Email <span className="required">*</span></label>
+                <input className="form-input" value={form.jira_email || ''}
+                  onChange={e => { set('jira_email', e.target.value); setJiraTestStatus('idle'); }}
+                  placeholder="your@email.com" />
+              </div>
+              <div className="form-group">
+                <label className="form-label">API Token <span className="required">*</span></label>
+                <input className="form-input" type="password" value={form.jira_token || ''}
+                  onChange={e => { set('jira_token', e.target.value); setJiraTestStatus('idle'); }}
+                  placeholder="Your Atlassian API token" />
+              </div>
+            </div>
+            <div className="form-row">
+              <div className="form-group">
+                <label className="form-label">Board ID <span className="required">*</span></label>
+                <input className="form-input" value={form.jira_board_id || ''}
+                  onChange={e => { set('jira_board_id', e.target.value); setJiraTestStatus('idle'); }}
+                  placeholder="e.g. 35" />
+                <div className="form-hint">Number at the end of your board URL</div>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Sprints to Import</label>
+                <select className="form-input" value={form.jira_import_count || 5}
+                  onChange={e => set('jira_import_count', parseInt(e.target.value))}>
+                  <option value={5}>Last 5 sprints</option>
+                  <option value={10}>Last 10 sprints</option>
+                  <option value={20}>Last 20 sprints</option>
+                  <option value={999}>All sprints</option>
+                </select>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 4 }}>
+              <button type="button" className="btn btn-ghost btn-sm"
+                disabled={jiraTestStatus === 'testing'}
+                onClick={handleTestJira}>
+                {jiraTestStatus === 'testing' ? 'Testing…' : 'Test Connection'}
+              </button>
+              {jiraTestStatus === 'ok' && (
+                <span style={{ fontSize: 12, color: 'var(--success)' }}>
+                  ✓ Connected — {jiraTestResult.sprint_count} sprints found, SP field: {jiraTestResult.sp_field}
+                </span>
+              )}
+              {jiraTestStatus === 'error' && (
+                <span style={{ fontSize: 12, color: 'var(--danger)' }}>{jiraTestError}</span>
+              )}
+            </div>
+            {jiraTestStatus === 'ok' && form.team_name && (
+              <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 8 }}>
+                Team name: <strong>{form.team_name}</strong>
+              </div>
+            )}
+            <div style={{ marginTop: 16, marginBottom: 4, borderTop: '1px solid var(--border)', paddingTop: 16 }}></div>
+          </>)}
+
+          {/* Shared fields */}
+          {(mode !== 'jira' || editing) && (
+            <div className="form-group">
+              <label className="form-label">Team Name <span className="required">*</span></label>
+              <input className="form-input" maxLength={100} value={form.team_name}
+                onChange={e => set('team_name', e.target.value)} placeholder="e.g. Team Phoenix" />
+            </div>
+          )}
           <div className="form-row">
             <div className="form-group">
               <label className="form-label">Link 1 URL</label>
@@ -424,149 +662,203 @@ function TeamModal({ team, hasCompletedSprints, onSave, onClose }) {
             </div>
           </div>
 
-          {locked ? (<>
+          {/* ── Manual mode ─────────────────────────────────────────────────── */}
+          {mode === 'manual' && (<>
+            {locked ? (<>
 
-            <div className="form-section-title">Sprint Settings</div>
-            <div className="form-group">
-              <label className="form-label">Velocity Average Window</label>
-              <div className="chart-window-toggle" style={{ marginTop: 4 }}>
-                {[[5,'5'],[7,'7'],[12,'12'],[0,'All']].map(([w, label]) => (
-                  <button key={w} type="button" className={`chart-window-btn${form.velocity_window === w ? ' active' : ''}`} onClick={() => set('velocity_window', w)}>{label}</button>
-                ))}
+              <div className="form-section-title">Sprint Settings</div>
+              {velocityWindowField}
+
+              <div className="form-section-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span>Sprint Configuration</span>
+                <span style={{ fontSize: 11, color: 'var(--warning)', fontWeight: 400, letterSpacing: 0 }}>Locked after first completed sprint</span>
               </div>
-              <div className="form-hint" style={{ marginTop: 6 }}>Number of past sprints used to compute capacity. Default: 5</div>
-            </div>
+              <fieldset disabled style={{ border: 'none', padding: 0, opacity: 0.5 }}>
+                <div className="form-row">
+                  <div className="form-group">
+                    <label className="form-label">Prefix</label>
+                    <input className="form-input" value={form.sprint_prefix} readOnly />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Sprint Duration (weeks)</label>
+                    <input className="form-input" value={form.sprint_duration_weeks} readOnly />
+                  </div>
+                </div>
+                <div className="form-row">
+                  <div className="form-group">
+                    <label className="form-label">Number Format</label>
+                    <input className="form-input" value={form.number_format === 'xx' ? '01, 02 … (leading zero)' : '1, 2 … (no leading zero)'} readOnly />
+                  </div>
+                  {form.use_year && (
+                    <div className="form-group">
+                      <label className="form-label">Year Format</label>
+                      <input className="form-input" value={form.year_format === 'yy' ? '26 (2 digits)' : '2026 (4 digits)'} readOnly />
+                    </div>
+                  )}
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Starting Sprint</label>
+                  <input className="form-input" value={previewLabels[0] || '—'} readOnly />
+                </div>
+                {form.use_dates && (
+                  <div className="form-group">
+                    <label className="form-label">Cadence Start Date</label>
+                    <input className="form-input" type="date" value={form.cadence_start_date || ''} readOnly />
+                  </div>
+                )}
+              </fieldset>
 
-            <div className="form-section-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>Sprint Configuration</span>
-              <span style={{ fontSize: 11, color: 'var(--warning)', fontWeight: 400, letterSpacing: 0 }}>Locked after first completed sprint</span>
-            </div>
-            <fieldset disabled style={{ border: 'none', padding: 0, opacity: 0.5 }}>
+            </>) : (<>
+
+              <div className="form-section-title">Sprint Naming</div>
               <div className="form-row">
                 <div className="form-group">
                   <label className="form-label">Prefix</label>
-                  <input className="form-input" value={form.sprint_prefix} readOnly />
+                  <input className="form-input" maxLength={100} value={form.sprint_prefix} onChange={e => set('sprint_prefix', e.target.value)} placeholder="Sprint" />
                 </div>
                 <div className="form-group">
-                  <label className="form-label">Sprint Duration (weeks)</label>
-                  <input className="form-input" value={form.sprint_duration_weeks} readOnly />
+                  <label className="form-label">Number Format</label>
+                  <select className="form-input" value={form.number_format} onChange={e => set('number_format', e.target.value)}>
+                    <option value="xx">01, 02, 03 (leading zero)</option>
+                    <option value="x">1, 2, 3 (no leading zero)</option>
+                  </select>
                 </div>
               </div>
               <div className="form-row">
                 <div className="form-group">
-                  <label className="form-label">Number Format</label>
-                  <input className="form-input" value={form.number_format === 'xx' ? '01, 02 … (leading zero)' : '1, 2 … (no leading zero)'} readOnly />
+                  <label className="form-checkbox">
+                    <input type="checkbox" checked={!!form.use_year} onChange={e => set('use_year', e.target.checked)} />
+                    Include year in sprint name
+                  </label>
                 </div>
                 {form.use_year && (
                   <div className="form-group">
                     <label className="form-label">Year Format</label>
-                    <input className="form-input" value={form.year_format === 'yy' ? '26 (2 digits)' : '2026 (4 digits)'} readOnly />
+                    <select className="form-input" value={form.year_format || 'yyyy'} onChange={e => set('year_format', e.target.value)}>
+                      <option value="yyyy">2026 (4 digits)</option>
+                      <option value="yy">26 (2 digits)</option>
+                    </select>
                   </div>
                 )}
               </div>
+              <div className="sprint-preview">Preview: {previewLabels.join(', ')}, …</div>
+
+              <div className="form-section-title">Sprint Settings</div>
+              <div className="form-row">
+                {sprintDurationField}
+                {velocityWindowField}
+              </div>
+
+              <div className="form-section-title">Starting Sprint</div>
               <div className="form-group">
-                <label className="form-label">Starting Sprint</label>
-                <input className="form-input" value={previewLabels[0] || '—'} readOnly />
+                <label className="form-label">First Sprint to Track <span className="required">*</span></label>
+                <select className="form-input" value={selectedVal} onChange={e => handleSprintSelect(e.target.value)}>
+                  {sprintGroups
+                    ? sprintGroups.map(([year, opts]) => (
+                        <optgroup key={year} label={String(year)}>
+                          {opts.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                        </optgroup>
+                      ))
+                    : sprintOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)
+                  }
+                </select>
+              </div>
+
+              <div className="form-section-title">Sprint Dates (optional)</div>
+              <div className="form-group" style={{ marginBottom: form.use_dates ? 16 : 0 }}>
+                <label className="form-checkbox">
+                  <input type="checkbox" checked={!!form.use_dates} onChange={e => set('use_dates', e.target.checked)} />
+                  Show sprint dates
+                </label>
+                <div className="form-hint">Requires cadence start date. Shows dates in sprint table.</div>
               </div>
               {form.use_dates && (
                 <div className="form-group">
-                  <label className="form-label">Cadence Start Date</label>
-                  <input className="form-input" type="date" value={form.cadence_start_date || ''} readOnly />
+                  <label className="form-label">Team Cadence Start Date</label>
+                  <input className="form-input" type="date" value={form.cadence_start_date || ''} onChange={e => set('cadence_start_date', e.target.value)} />
+                  <div className="form-hint">Date of sprint #1 for this team</div>
                 </div>
               )}
-            </fieldset>
 
-          </>) : (<>
+            </>)}
+          </>)}
 
-            <div className="form-section-title">Sprint Naming</div>
-            <div className="form-row">
-              <div className="form-group">
-                <label className="form-label">Prefix</label>
-                <input className="form-input" maxLength={100} value={form.sprint_prefix} onChange={e => set('sprint_prefix', e.target.value)} placeholder="Sprint" />
-              </div>
-              <div className="form-group">
-                <label className="form-label">Number Format</label>
-                <select className="form-input" value={form.number_format} onChange={e => set('number_format', e.target.value)}>
-                  <option value="xx">01, 02, 03 (leading zero)</option>
-                  <option value="x">1, 2, 3 (no leading zero)</option>
-                </select>
-              </div>
-            </div>
-            <div className="form-row">
-              <div className="form-group">
-                <label className="form-checkbox">
-                  <input type="checkbox" checked={!!form.use_year} onChange={e => set('use_year', e.target.checked)} />
-                  Include year in sprint name
-                </label>
-              </div>
-              {form.use_year && (
-                <div className="form-group">
-                  <label className="form-label">Year Format</label>
-                  <select className="form-input" value={form.year_format || 'yyyy'} onChange={e => set('year_format', e.target.value)}>
-                    <option value="yyyy">2026 (4 digits)</option>
-                    <option value="yy">26 (2 digits)</option>
-                  </select>
-                </div>
-              )}
-            </div>
-            <div className="sprint-preview">Preview: {previewLabels.join(', ')}, …</div>
-
+          {/* ── Jira mode ───────────────────────────────────────────────────── */}
+          {mode === 'jira' && (<>
             <div className="form-section-title">Sprint Settings</div>
             <div className="form-row">
+              {sprintDurationField}
+              {velocityWindowField}
+            </div>
+
+            {editing && (<>
+            <div className="form-section-title">Jira Connection</div>
               <div className="form-group">
-                <label className="form-label">Sprint Duration (weeks) <span className="required">*</span></label>
-                <input className="form-input" type="number" min="1" max="8" value={form.sprint_duration_weeks} onChange={e => set('sprint_duration_weeks', e.target.value)} placeholder="e.g. 2" />
+                <label className="form-label">Jira Domain <span className="required">*</span></label>
+                <input className="form-input" value={form.jira_domain || ''}
+                  onChange={e => { set('jira_domain', e.target.value); setJiraTestStatus('idle'); }}
+                  placeholder="yourcompany.atlassian.net" />
+                <div className="form-hint">No https:// — just the domain</div>
               </div>
-              <div className="form-group">
-                <label className="form-label">Velocity Average Window</label>
-                <div className="chart-window-toggle" style={{ marginTop: 4 }}>
-                  {[[5,'5'],[7,'7'],[12,'12'],[0,'All']].map(([w, label]) => (
-                    <button key={w} type="button" className={`chart-window-btn${form.velocity_window === w ? ' active' : ''}`} onClick={() => set('velocity_window', w)}>{label}</button>
-                  ))}
+              <div className="form-row">
+                <div className="form-group">
+                  <label className="form-label">Jira Email <span className="required">*</span></label>
+                  <input className="form-input" value={form.jira_email || ''}
+                    onChange={e => { set('jira_email', e.target.value); setJiraTestStatus('idle'); }}
+                    placeholder="your@email.com" />
                 </div>
-                <div className="form-hint" style={{ marginTop: 6 }}>Number of past sprints used to compute capacity. Default: 5</div>
+                <div className="form-group">
+                  <label className="form-label">API Token</label>
+                  <input className="form-input" type="password" value={form.jira_token || ''}
+                    onChange={e => { set('jira_token', e.target.value); setJiraTestStatus('idle'); }}
+                    placeholder="Leave blank to keep existing" />
+                </div>
               </div>
-            </div>
-
-            <div className="form-section-title">Starting Sprint</div>
-            <div className="form-group">
-              <label className="form-label">First Sprint to Track <span className="required">*</span></label>
-              <select className="form-input" value={selectedVal} onChange={e => handleSprintSelect(e.target.value)}>
-                {sprintGroups
-                  ? sprintGroups.map(([year, opts]) => (
-                      <optgroup key={year} label={String(year)}>
-                        {opts.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                      </optgroup>
-                    ))
-                  : sprintOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)
-                }
-              </select>
-            </div>
-
-            <div className="form-section-title">Sprint Dates (optional)</div>
-            <div className="form-group" style={{ marginBottom: form.use_dates ? 16 : 0 }}>
-              <label className="form-checkbox">
-                <input type="checkbox" checked={!!form.use_dates} onChange={e => set('use_dates', e.target.checked)} />
-                Show sprint dates
-              </label>
-              <div className="form-hint">Requires cadence start date. Shows dates in sprint table.</div>
-            </div>
-            {form.use_dates && (
-              <div className="form-group">
-                <label className="form-label">Team Cadence Start Date</label>
-                <input className="form-input" type="date" value={form.cadence_start_date || ''} onChange={e => set('cadence_start_date', e.target.value)} />
-                <div className="form-hint">Date of sprint #1 for this team</div>
+              <div className="form-row">
+                <div className="form-group">
+                  <label className="form-label">Board ID <span className="required">*</span></label>
+                  <input className="form-input" value={form.jira_board_id || ''}
+                    onChange={e => { set('jira_board_id', e.target.value); setJiraTestStatus('idle'); }}
+                    placeholder="e.g. 35" />
+                  <div className="form-hint">Number at the end of your board URL</div>
+                </div>
+                <div className="form-group" style={{ display: 'flex', alignItems: 'flex-end', paddingBottom: 2 }}>
+                  <button type="button" className="btn btn-ghost btn-sm"
+                    disabled={jiraTestStatus === 'testing'}
+                    onClick={handleTestJira}>
+                    {jiraTestStatus === 'testing' ? 'Testing…' : 'Test Connection'}
+                  </button>
+                </div>
               </div>
-            )}
-
+              {jiraTestStatus === 'ok' && (
+                <div style={{ fontSize: 12, color: 'var(--success)', marginTop: 4 }}>
+                  ✓ Connected — {jiraTestResult.sprint_count} sprints found, SP field: {jiraTestResult.sp_field}
+                </div>
+              )}
+              {jiraTestStatus === 'error' && (
+                <div style={{ fontSize: 12, color: 'var(--danger)', marginTop: 4 }}>{jiraTestError}</div>
+              )}
+            </>)}
           </>)}
 
         </div>
-        <div className="modal-footer">
-          <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-          <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
-            {saving ? 'Saving…' : editing ? 'Save Changes' : 'Create Team'}
-          </button>
+        <div className="modal-footer" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 0 }}>
+          {error && <div className="error-msg" style={{ marginBottom: 12 }}>{error}</div>}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+            {mode === 'jira' && !editing && jiraTestStatus !== 'ok' ? (
+              <span title="Run a successful Test Connection before creating the team"
+                style={{ display: 'inline-block', cursor: 'not-allowed' }}>
+                <button className="btn btn-primary" disabled style={{ pointerEvents: 'none' }}>
+                  Create &amp; Import
+                </button>
+              </span>
+            ) : (
+              <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
+                {saving ? savingMsg : editing ? 'Save Changes' : mode === 'jira' ? 'Create & Import' : 'Create Team'}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>
@@ -1092,6 +1384,7 @@ function TeamPage({ teamToken, initialTab, isAuth, isMember, isPublic, onAuthCha
   const [startModal, setStartModal] = useState(null);
   const [closeModal, setCloseModal] = useState(null);
   const [authModal, setAuthModal]   = useState(false);
+  const [syncing, setSyncing]       = useState(false);
 
   useEffect(() => { loadTeam(); }, [teamToken]);
   useEffect(() => { if (data && !IS_TEAM_VIEW) replaceRoute('team', teamToken, tab); }, [tab]);
@@ -1161,6 +1454,18 @@ function TeamPage({ teamToken, initialTab, isAuth, isMember, isPublic, onAuthCha
     } catch (err) { alert(err.message); }
   }
 
+  async function handleSync() {
+    setSyncing(true);
+    try {
+      await api('sync_jira', { id: teamDbId }, 'POST');
+      loadTeam();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   async function handleAddMember() {
     try { await api('add_member', { team_id: teamDbId }, 'POST'); loadTeam(true); }
     catch (err) { alert(err.message); }
@@ -1179,12 +1484,19 @@ function TeamPage({ teamToken, initialTab, isAuth, isMember, isPublic, onAuthCha
   );
   if (!data) return null;
 
-  const { team, sprints, members, planned_sprint, sprint_business_days, current_holidays, avail_pct, calculated_capacity, has_completed_sprints, is_owner } = data;
+  const { team, sprints, members, planned_sprint, sprint_business_days, current_holidays, avail_pct, calculated_capacity, has_completed_sprints, has_estimated_avail, is_owner } = data;
+  const nextSprint = data.sprints
+    .filter(s => s.state === 'to_be_planned')
+    .sort((a, b) => {
+      if (a.jira_start_date && b.jira_start_date) return a.jira_start_date.localeCompare(b.jira_start_date);
+      return a.id - b.id;
+    })[0];
   const isOwner    = !!is_owner;
   const isReadOnly = isPublic || (isAuth && !isOwner && !isMember);
   const canStart         = sprints.filter(s => s.state === 'in_progress').length < 2;
   const oldestInProgress = sprints.filter(s => s.state === 'in_progress').sort((a, b) => a.id - b.id)[0];
   const businessDaysAfterHolidays = sprint_business_days - (current_holidays || 0);
+  const jiraStale = team.jira_synced_at && (Date.now() - new Date(team.jira_synced_at).getTime()) > 8 * 60 * 60 * 1000;
 
   return (
     <>
@@ -1223,6 +1535,22 @@ function TeamPage({ teamToken, initialTab, isAuth, isMember, isPublic, onAuthCha
           </div>
         )}
 
+        {tab === 'sprints' && team.jira_connected && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            padding: '10px 0', marginBottom: 12, borderBottom: '1px solid var(--border)' }}>
+            <div style={{ fontSize: 12, color: jiraStale ? 'var(--warning)' : 'var(--text-muted)' }}>
+              {team.jira_synced_at
+                ? `Last synced: ${formatSyncAge(team.jira_synced_at)}${jiraStale ? ' — data may be outdated' : ''}`
+                : 'Never synced'}
+            </div>
+            <button className="btn btn-ghost btn-sm" onClick={handleSync} disabled={syncing}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <RefreshCw size={14} style={{ animation: syncing ? 'spin 0.7s linear infinite' : 'none' }} />
+              {syncing ? 'Syncing…' : 'Sync from Jira'}
+            </button>
+          </div>
+        )}
+
         {tab === 'sprints' && (
           <>
           <SprintVelocityChart sprints={sprints} theme={theme} />
@@ -1230,7 +1558,7 @@ function TeamPage({ teamToken, initialTab, isAuth, isMember, isPublic, onAuthCha
             <table className="sprint-table">
               <thead>
                 <tr>
-                  {team.cadence_start_date && <th>Dates</th>}
+                  {(team.cadence_start_date || team.jira_connected) && <th>Dates</th>}
                   <th>Sprint</th>
                   <th>Status</th>
                   {!isReadOnly && <th>Availability <Tip text="Team availability percentage locked at sprint start, accounting for holidays, PTO, and focus time" /></th>}
@@ -1239,7 +1567,7 @@ function TeamPage({ teamToken, initialTab, isAuth, isMember, isPublic, onAuthCha
                   <th>Velocity <Tip text="Story points completed during the sprint" /></th>
                   <th>Completion <Tip text="Percentage of planned points delivered — velocity divided by planned points" /></th>
                   <th>Notes</th>
-                  {isOwner && <th></th>}
+                  {isOwner && !team.jira_connected && <th></th>}
                 </tr>
               </thead>
               <tbody>
@@ -1252,7 +1580,7 @@ function TeamPage({ teamToken, initialTab, isAuth, isMember, isPublic, onAuthCha
                   const completionPct = isCompleted && s.planned_points ? Math.round((s.velocity / s.planned_points) * 100) : null;
                   return (
                     <tr key={s.id} className={isPlanned ? 'row-planned' : isInProgress ? 'row-in-progress' : 'row-completed'}>
-                      {team.cadence_start_date && <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{s.date_range || '—'}</td>}
+                      {(team.cadence_start_date || team.jira_connected) && <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{s.date_range || '—'}</td>}
                       <td style={{ fontWeight: isInProgress ? 600 : 400 }}>{s.sprint_name}</td>
                       <td>
                         {isPlanned    && <span className="sprint-badge sprint-badge-planned">To Plan</span>}
@@ -1268,7 +1596,25 @@ function TeamPage({ teamToken, initialTab, isAuth, isMember, isPublic, onAuthCha
                         ) : '—'}
                       </td>}
                       {!isReadOnly && <td>{s.calculated_capacity != null ? Math.round(s.calculated_capacity) : '—'}</td>}
-                      <td>{s.planned_points != null ? s.planned_points : '—'}</td>
+                      <td>
+                        {isPlanned && team.jira_connected ? (() => {
+                          const gauge = capacityGauge(s.planned_points, s.calculated_capacity);
+                          return (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <span>{s.planned_points != null ? s.planned_points : '—'}</span>
+                              {gauge && (
+                                <span style={{ fontSize: 11, color: gauge.color, fontWeight: 600,
+                                  display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                                  title={gauge.label}>
+                                  <span style={{ width: 7, height: 7, borderRadius: '50%',
+                                    background: gauge.color, display: 'inline-block' }} />
+                                  {gauge.pct}%
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })() : (s.planned_points != null ? s.planned_points : '—')}
+                      </td>
                       <td>{isCompleted ? s.velocity : '—'}</td>
                       <td>{completionPct !== null ? <strong style={{ color: completionColor(completionPct) }}>{completionPct}%</strong> : '—'}</td>
                       <td className="col-sprint-notes">
@@ -1280,10 +1626,10 @@ function TeamPage({ teamToken, initialTab, isAuth, isMember, isPublic, onAuthCha
                           <SprintNoteInput sprintId={s.id} initialValue={s.notes} onCommit={handleSprintNoteChange} disabled={!isAuth} />
                         )}
                       </td>
-                      {isOwner && (
+                      {isOwner && !team.jira_connected && (
                         <td>
                           <div className="sprint-actions">
-                            {isOwner && isPlanned && (
+                            {isPlanned && (
                               !canStart ? (
                                 <Tip text="Close an in-progress sprint first">
                                   <button className="btn btn-primary btn-sm" disabled style={{ pointerEvents: 'none' }}>Start</button>
@@ -1292,7 +1638,7 @@ function TeamPage({ teamToken, initialTab, isAuth, isMember, isPublic, onAuthCha
                                 <button className="btn btn-primary btn-sm" onClick={() => setStartModal(s)}>Start</button>
                               )
                             )}
-                            {isOwner && isInProgress && isOldest && (
+                            {isInProgress && isOldest && (
                               <button className="btn btn-success btn-sm" onClick={() => setCloseModal(s)}>Close</button>
                             )}
                           </div>
@@ -1313,9 +1659,9 @@ function TeamPage({ teamToken, initialTab, isAuth, isMember, isPublic, onAuthCha
             <div className="avail-context-bar">
               <div className="avail-context-item">
                 <div className="avail-context-label">Sprint in Planning</div>
-                <div className="avail-context-value">{planned_sprint?.sprint_name || '—'}</div>
-                {team.cadence_start_date && planned_sprint?.date_range && (
-                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>{planned_sprint.date_range}</div>
+                <div className="avail-context-value">{nextSprint?.sprint_name || planned_sprint?.sprint_name || '—'}</div>
+                {(team.cadence_start_date || team.jira_connected) && (nextSprint?.date_range || planned_sprint?.date_range) && (
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>{nextSprint?.date_range || planned_sprint?.date_range}</div>
                 )}
               </div>
               <div className="avail-context-item">
@@ -1339,14 +1685,33 @@ function TeamPage({ teamToken, initialTab, isAuth, isMember, isPublic, onAuthCha
               <div className="avail-context-item">
                 <div className="avail-context-label">Calculated Capacity <Tip text="Suggested story points to commit to, based on historical velocity normalized to current team availability" /></div>
                 <div className="avail-context-value highlight">{calculated_capacity != null ? Math.round(calculated_capacity) : '—'}</div>
+                {has_estimated_avail && (
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                    Some past sprints use estimated 80% availability
+                  </div>
+                )}
               </div>
+              {team.jira_connected && (() => {
+                const gauge = capacityGauge(
+                  nextSprint?.planned_points,
+                  calculated_capacity
+                );
+                return gauge ? (
+                  <div className="avail-context-item">
+                    <div className="avail-context-label">Commitment</div>
+                    <div className="avail-context-value" style={{ color: gauge.color }}>
+                      {gauge.pct}% — {gauge.label}
+                    </div>
+                  </div>
+                ) : null;
+              })()}
             </div>
-            {planned_sprint && (
+            {(nextSprint || planned_sprint) && (
               <div className="avail-sprint-notes-bar">
                 <span className="avail-notes-label">Sprint Notes</span>
                 <SprintNoteInput
-                  sprintId={planned_sprint.id}
-                  initialValue={planned_sprint.notes}
+                  sprintId={(nextSprint || planned_sprint).id}
+                  initialValue={(nextSprint || planned_sprint).notes}
                   onCommit={handleSprintNoteChange}
                   disabled={!isOwner && !isMember}
                   placeholder="Add sprint notes…"
