@@ -197,16 +197,17 @@ function safeUrl(url) {
 
 function fmtPct(val) { return `${Math.round(val)}%`; }
 
-function Tip({ text, children }) {
+// wide: 300px popup (for multi-line help); below: opens under the icon instead of above.
+function Tip({ text, children, wide = false, below = false }) {
   const [pos, setPos] = useState(null);
   const ref = useRef(null);
   const pointerType = useRef('mouse');
   function show() {
     if (!ref.current) return;
     const r = ref.current.getBoundingClientRect();
-    const half = 123; // popup is 230px wide + margin: keep it inside the viewport
-    const left = Math.min(Math.max(r.left + r.width / 2, half), window.innerWidth - half);
-    setPos({ top: r.top, left });
+    const half = (wide ? 300 : 230) / 2 + 8; // keep the popup inside the viewport
+    const left = Math.min(Math.max(r.left + r.width / 2, half), document.documentElement.clientWidth - half);
+    setPos({ top: below ? r.bottom : r.top, left });
   }
   // Touch: open/close on tap, close on any outside tap or scroll. Mouse keeps hover behaviour.
   useEffect(() => {
@@ -225,7 +226,7 @@ function Tip({ text, children }) {
       onClick={e => { if (pointerType.current !== 'mouse') { e.stopPropagation(); pos ? setPos(null) : show(); } }}>
       {children ?? <span className="col-tip">?</span>}
       {pos && (
-        <div className="col-tip-popup" style={{ top: pos.top, left: pos.left }}>
+        <div className={`col-tip-popup${wide ? ' wide' : ''}${below ? ' below' : ''}`} style={{ top: pos.top, left: pos.left }}>
           {text}
         </div>
       )}
@@ -1359,6 +1360,25 @@ function TeamPage({ teamToken, initialTab, username, isAuth, isMember, isPublic,
   const businessDaysAfterHolidays = sprint_business_days - (current_holidays || 0);
   const visibleSprints = isReadOnly ? sprints.filter(s => s.state !== 'to_be_planned') : sprints;
 
+  // Column help texts, shared by the desktop table headers and the mobile card labels.
+  const TIPS = {
+    avail:      'Team availability percentage locked at sprint start, accounting for holidays, PTO, and focus time',
+    capacity:   'Suggested story points based on historical velocity and team availability at sprint start',
+    planned:    'Story points committed to at sprint start',
+    velocity:   'Story points completed during the sprint',
+    completion: 'Percentage of planned points delivered — velocity divided by planned points',
+  };
+  // One combined help panel (mobile cards, compact table header) instead of a ? per value.
+  const helpList = (
+    <dl className="tip-help">
+      {!isReadOnly && <><dt>Avail</dt><dd>{TIPS.avail}</dd></>}
+      {!isReadOnly && <><dt>Cap</dt><dd>{TIPS.capacity}</dd></>}
+      <dt>Planned</dt><dd>{TIPS.planned}</dd>
+      <dt>Velocity</dt><dd>{TIPS.velocity}</dd>
+      <dt>Completion</dt><dd>{TIPS.completion}</dd>
+    </dl>
+  );
+
   // Per-sprint derived values, shared by the desktop table and the mobile cards.
   function sprintInfo(s) {
     const isPlanned    = s.state === 'to_be_planned';
@@ -1479,20 +1499,39 @@ function TeamPage({ teamToken, initialTab, username, isAuth, isMember, isPublic,
           <SprintVelocityChart sprints={sprints} theme={theme} />
           {isMobile ? (
             <div className="sprint-cards">
-              {visibleSprints.map(s => {
+              {visibleSprints.map((s, idx) => {
                 const info = sprintInfo(s);
                 return (
                   <div key={s.id} className={`sprint-card ${info.rowClass}`}>
                     <div className="sprint-card-head">
-                      <span className="sprint-card-name">{s.sprint_name}</span>
+                      <span className="sprint-card-name">
+                        {s.sprint_name}
+                        {!isReadOnly && s.avail_pct != null && (
+                          <span className="sprint-card-avail">
+                            (avail: {fmtPct(s.avail_pct)}{info.lowAvail && <span className="avail-warning" style={{ marginLeft: 4 }}>⚠</span>})
+                          </span>
+                        )}
+                        {idx === 0 && <Tip wide below text={helpList} />}
+                      </span>
                       {info.hasAction ? (
                         <button className="sprint-badge-btn" onClick={() => setSheetSprint(s)} aria-label={`Actions for ${s.sprint_name}`}>
                           {info.badge}<span className="sprint-badge-caret">▾</span>
                         </button>
                       ) : info.badge}
                     </div>
-                    <div className="sprint-card-stats">
-                      <div><div className="sprint-card-label">Planned</div><div className="sprint-card-value">{s.planned_points != null ? s.planned_points : '—'}</div></div>
+                    <div className={`sprint-card-stats${isReadOnly ? '' : ' with-capacity'}`}>
+                      {isReadOnly ? (
+                        <div><div className="sprint-card-label">Planned</div><div className="sprint-card-value">{s.planned_points != null ? s.planned_points : '—'}</div></div>
+                      ) : (
+                        <div>
+                          <div className="sprint-card-label">Cap vs Planned</div>
+                          <div className="sprint-card-value">
+                            {s.calculated_capacity != null ? Math.round(s.calculated_capacity) : '—'}
+                            <span className="sprint-card-vs"> vs </span>
+                            {s.planned_points != null ? s.planned_points : '—'}
+                          </div>
+                        </div>
+                      )}
                       <div><div className="sprint-card-label">Velocity</div><div className="sprint-card-value">{info.isCompleted ? s.velocity : '—'}</div></div>
                       <div><div className="sprint-card-label">Completion</div><div className="sprint-card-value">{info.completion}</div></div>
                     </div>
@@ -1507,13 +1546,18 @@ function TeamPage({ teamToken, initialTab, username, isAuth, isMember, isPublic,
               <thead>
                 <tr>
                   {team.cadence_start_date && <th className="col-p3">Dates</th>}
-                  <th>Sprint</th>
+                  <th>Sprint{!isReadOnly && <span className="only-compact"> <Tip text={`Avail (under the sprint name): ${TIPS.avail}`} /></span>}</th>
                   <th>Status</th>
-                  {!isReadOnly && <th className="col-p2">Availability <Tip text="Team availability percentage locked at sprint start, accounting for holidays, PTO, and focus time" /></th>}
-                  {!isReadOnly && <th className="col-p2">Capacity <Tip text="Suggested story points based on historical velocity and team availability at sprint start" /></th>}
-                  <th>Planned Pts <Tip text="Story points committed to at sprint start" /></th>
-                  <th>Velocity <Tip text="Story points completed during the sprint" /></th>
-                  <th>Completion <Tip text="Percentage of planned points delivered — velocity divided by planned points" /></th>
+                  {!isReadOnly && <th className="col-p2">Availability <Tip text={TIPS.avail} /></th>}
+                  {!isReadOnly && <th className="col-p2">Capacity <Tip text={TIPS.capacity} /></th>}
+                  {isReadOnly
+                    ? <th>Planned Pts <Tip text={TIPS.planned} /></th>
+                    : <th>
+                        <span className="only-full">Planned Pts <Tip text={TIPS.planned} /></span>
+                        <span className="only-compact">Cap vs Planned <Tip text={`Cap: ${TIPS.capacity}. Planned: ${TIPS.planned}.`} /></span>
+                      </th>}
+                  <th>Velocity <Tip text={TIPS.velocity} /></th>
+                  <th>Completion <Tip text={TIPS.completion} /></th>
                   <th>Notes</th>
                   {isOwner && <th></th>}
                 </tr>
@@ -1524,7 +1568,14 @@ function TeamPage({ teamToken, initialTab, username, isAuth, isMember, isPublic,
                   return (
                     <tr key={s.id} className={rowClass}>
                       {team.cadence_start_date && <td className="col-p3" style={{ fontSize: 12, color: 'var(--text-muted)' }}>{s.date_range || '—'}</td>}
-                      <td style={{ fontWeight: isInProgress ? 600 : 400 }}>{s.sprint_name}</td>
+                      <td style={{ fontWeight: isInProgress ? 600 : 400 }}>
+                        {s.sprint_name}
+                        {!isReadOnly && s.avail_pct != null && (
+                          <span className="only-compact sprint-sub">
+                            avail {fmtPct(s.avail_pct)}{lowAvail && <span className="avail-warning" style={{ marginLeft: 4 }}>⚠</span>}
+                          </span>
+                        )}
+                      </td>
                       <td>{badge}</td>
                       {!isReadOnly && <td className="col-p2">
                         {s.avail_pct != null ? (
@@ -1535,7 +1586,14 @@ function TeamPage({ teamToken, initialTab, username, isAuth, isMember, isPublic,
                         ) : '—'}
                       </td>}
                       {!isReadOnly && <td className="col-p2">{s.calculated_capacity != null ? Math.round(s.calculated_capacity) : '—'}</td>}
-                      <td>{s.planned_points != null ? s.planned_points : '—'}</td>
+                      <td>
+                        {!isReadOnly && (
+                          <span className="only-compact">
+                            {s.calculated_capacity != null ? Math.round(s.calculated_capacity) : '—'}<span className="cap-vs"> vs </span>
+                          </span>
+                        )}
+                        {s.planned_points != null ? s.planned_points : '—'}
+                      </td>
                       <td>{isCompleted ? s.velocity : '—'}</td>
                       <td>{completion}</td>
                       <td className="col-sprint-notes">{notes}</td>
@@ -1571,6 +1629,17 @@ function TeamPage({ teamToken, initialTab, username, isAuth, isMember, isPublic,
           <div>
             <div className="avail-panel">
             <div className="avail-context-bar">
+              <span className="avail-help">
+                <Tip wide below text={
+                  <dl className="tip-help">
+                    <dt>Business Days</dt><dd>Number of working days in a standard sprint</dd>
+                    <dt>Holidays</dt><dd>Company holidays falling in this sprint, removed for the whole team</dd>
+                    <dt>Working Days</dt><dd>Working days in this sprint after company holidays</dd>
+                    <dt>Availability</dt><dd>Overall team availability as a percentage, accounting for each member's holidays, PTO, and focus time</dd>
+                    <dt>Capacity</dt><dd>Suggested story points to commit to, based on historical velocity normalized to current team availability</dd>
+                  </dl>
+                } />
+              </span>
               <div className="avail-context-item">
                 <div className="avail-context-label">Sprint in Planning</div>
                 <div className="avail-context-value">{planned_sprint?.sprint_name || '—'}</div>
@@ -1579,7 +1648,7 @@ function TeamPage({ teamToken, initialTab, username, isAuth, isMember, isPublic,
                 )}
               </div>
               <div className="avail-context-item">
-                <div className="avail-context-label">Sprint Business Days <Tip text="Number of working days in a standard sprint" /></div>
+                <div className="avail-context-label">Sprint Business Days</div>
                 <div className="avail-context-value">{sprint_business_days}</div>
               </div>
               <div className="avail-context-holidays">
@@ -1589,15 +1658,15 @@ function TeamPage({ teamToken, initialTab, username, isAuth, isMember, isPublic,
                 </select>
               </div>
               <div className="avail-context-item">
-                <div className="avail-context-label">Working Days <Tip text="Working days in this sprint after company holidays" /></div>
+                <div className="avail-context-label">Working Days</div>
                 <div className="avail-context-value highlight">{businessDaysAfterHolidays}</div>
               </div>
               <div className="avail-context-item">
-                <div className="avail-context-label">Team Availability <Tip text="Overall team availability as a percentage, accounting for each member's holidays, PTO, and focus time" /></div>
+                <div className="avail-context-label">Team Availability</div>
                 <div className="avail-context-value highlight">{avail_pct != null ? fmtPct(avail_pct) : '—'}</div>
               </div>
               <div className="avail-context-item">
-                <div className="avail-context-label">Calculated Capacity <Tip text="Suggested story points to commit to, based on historical velocity normalized to current team availability" /></div>
+                <div className="avail-context-label">Calculated Capacity</div>
                 <div className="avail-context-value highlight">{calculated_capacity != null ? Math.round(calculated_capacity) : '—'}</div>
               </div>
             </div>
