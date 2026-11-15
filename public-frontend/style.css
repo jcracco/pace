@@ -137,6 +137,74 @@ h1, .eyebrow, .page-title, .login-logo, .login-sub { font-family: 'Courier New',
 [data-theme="light"] .btn-danger { border-color: rgba(220, 38, 38, 0.3); }
 [data-theme="light"] .btn-danger:hover { background: rgba(220, 38, 38, 0.1); }
 
+/* ── Top-bar icon button + user pill menu (mirrors RAFT / CATS) ── */
+.icon-btn {
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    padding: 5px 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    transition: color 0.12s;
+}
+.icon-btn:hover { color: var(--text); }
+.user-menu-wrap { position: relative; }
+.user-chip {
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    color: var(--text-dim);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.4px;
+    padding: 5px 13px;
+    cursor: pointer;
+    transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.user-chip:hover, .user-chip.open {
+    border-color: var(--accent);
+    color: var(--text);
+    background: rgba(59,130,246,0.08);
+}
+.user-menu {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    min-width: 180px;
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.5);
+    padding: 6px;
+    z-index: 600;
+    animation: dropdown-in 0.14s ease;
+}
+[data-theme="light"] .user-menu { box-shadow: 0 12px 32px rgba(15,23,42,0.15); }
+@keyframes dropdown-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.user-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    background: none;
+    border: none;
+    border-radius: 6px;
+    color: var(--text-dim);
+    font-size: 13px;
+    padding: 8px 10px;
+    cursor: pointer;
+    text-align: left;
+    white-space: nowrap;
+    transition: background 0.1s, color 0.1s;
+}
+.user-menu-item:hover { background: rgba(59,130,246,0.09); color: var(--text); }
+.user-menu-item.danger { color: var(--danger); }
+.user-menu-item.danger:hover { background: rgba(239,68,68,0.1); color: var(--danger); }
+.user-menu-divider { height: 1px; background: var(--border); margin: 4px 0; }
+
 /* ── Theme toggle ── */
 .theme-toggle {
     background: var(--toggle-bg);
@@ -370,7 +438,7 @@ h1, .eyebrow, .page-title, .login-logo, .login-sub { font-family: 'Courier New',
 }
 
 /* Add member row */
-.avail-add-row { margin-top: 12px; }
+.avail-add-row { margin-top: 12px; display: flex; align-items: center; gap: 8px; }
 
 /* ── Modal ── */
 .modal-overlay {
@@ -602,4 +670,161 @@ input[type="date"] { font-family: ui-sans-serif, system-ui; }
   text-align: left;
   text-transform: none;
   letter-spacing: 0;
+}
+
+/* ── Tablet: hide sprint-table columns by priority (classes, not nth-child) ──
+   p3 goes first, then p2. Sprint, Status, Planned, Velocity, Completion, Notes and actions always stay. */
+@media (max-width: 1199.98px) {
+  .sprint-table .col-p3 { display: none; }   /* Dates */
+}
+@media (max-width: 1087.98px) {
+  .sprint-table .col-p2 { display: none; }   /* Availability, Capacity */
+}
+@media (max-width: 899.98px) {
+  .main { padding-left: 20px; padding-right: 20px; }
+  .top-bar { padding-left: 20px; padding-right: 20px; }
+  .sprint-table th, .sprint-table td,
+  .avail-table th, .avail-table td { padding-left: 6px; padding-right: 6px; }
+  .col-sprint-notes { min-width: 120px; }
+  .sprint-note-input { min-width: 100px; }
+  .avail-table .col-name input { min-width: 100px; }
+  .avail-table .col-notes input { min-width: 110px; }
+}
+
+/* ── Mobile (< 768px) ─────────────────────────────────────────────────────────
+   Breakpoint is mirrored in index.php (MOBILE_QUERY / useIsMobile) — keep both in sync.
+   Below it, sprint & availability tables are replaced by cards in JS. */
+@media (max-width: 767.98px) {
+  .hide-mobile { display: none !important; }
+
+  /* Layout */
+  .demo-banner { padding: 8px 16px; gap: 12px; }
+  .top-bar { padding: 16px 16px 12px; }
+  .top-bar-right { gap: 6px; }
+  .main { padding: 0 16px 32px; }
+  .icon-btn { min-width: 44px; min-height: 44px; }
+  .user-chip { min-height: 44px; }
+  .user-menu-item { min-height: 44px; font-size: 14px; }
+  .page-title { font-size: 20px; }
+  .team-grid { grid-template-columns: 1fr; }
+
+  /* Tap targets */
+  .btn { min-height: 44px; }
+  .btn-sm { min-width: 44px; justify-content: center; }
+  .tab-btn { min-height: 44px; flex: 1; }
+  .chart-window-btn, .auth-mode-btn { min-height: 44px; }
+  .chart-window-toggle { flex-wrap: wrap; }
+  .chart-header-bar { min-height: 44px; }
+  .chart-card { padding: 12px; }
+  .chart-canvas-wrap { height: 220px; }
+
+  /* iOS zooms on focus below 16px — !important beats inline fontSize */
+  input, select, textarea, .form-input, .sprint-note-input { font-size: 16px !important; }
+
+  /* Tooltips: bigger tap area */
+  .col-tip { width: 18px; height: 18px; font-size: 11px; }
+
+  /* Sprint cards */
+  .sprint-cards { display: flex; flex-direction: column; gap: 10px; }
+  .sprint-card {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 12px 14px;
+  }
+  .sprint-card.row-in-progress { border-color: rgba(59,130,246,0.45); }
+  .sprint-card.row-completed { color: var(--text-dim); }
+  .sprint-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+  .sprint-card-name { font-size: 15px; font-weight: 600; }
+  .sprint-badge-btn {
+    background: none; border: none; padding: 0; cursor: pointer;
+    min-height: 44px; display: inline-flex; align-items: center; gap: 4px;
+    color: var(--text-muted);
+  }
+  .sprint-badge-btn .sprint-badge { font-size: 12px; padding: 6px 12px; }
+  .sprint-badge-caret { font-size: 12px; }
+  .sprint-card-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .sprint-card-label { font-size: 10px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); }
+  .sprint-card-value { font-size: 16px; font-weight: 500; color: var(--text); }
+  .sprint-card-notes { margin-top: 10px; }
+  .sprint-card-notes .sprint-note-text { white-space: normal; max-width: none; font-size: 13px; }
+  .sprint-card-notes .sprint-note-input {
+    border-color: var(--border); background: var(--bg); border-radius: var(--radius);
+    padding: 8px 10px; min-height: 44px;
+  }
+
+  /* Availability */
+  .avail-context-bar { gap: 12px 20px; }
+  .avail-context-holidays select { min-height: 44px; }
+  .avail-sprint-notes-bar { flex-direction: column; align-items: stretch; gap: 6px; }
+  .avail-sprint-notes-bar .sprint-note-input { max-width: none; min-height: 44px; }
+  .member-cards { display: flex; flex-direction: column; gap: 10px; }
+  .member-card {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 12px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .member-card input[type="text"], .member-card select {
+    width: 100%; min-height: 44px;
+    background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
+    color: var(--text); padding: 6px 10px;
+  }
+  .member-card input:focus, .member-card select:focus { outline: none; border-color: var(--accent); }
+  .member-card-head { display: flex; gap: 8px; align-items: center; }
+  .member-card-name { flex: 1 1 auto; min-width: 0; }
+  .member-card-role { flex: 0 0 120px; }
+  .member-card-head .btn-danger { flex: 0 0 44px; }
+  .member-card-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .member-card-grid label { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .member-card-grid label span { font-size: 10px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); }
+  .avail-add-row { flex-direction: column; align-items: stretch; gap: 8px; }
+  .avail-add-row .btn { width: 100%; justify-content: center; }
+
+  /* Modals: sized to the visual viewport so they stay above the iOS keyboard */
+  .modal-overlay {
+    top: var(--vv-top, 0); bottom: auto;
+    height: var(--vv-height, 100dvh);
+    padding: 16px;
+    z-index: 1100; /* above the sticky demo banner */
+  }
+  .modal { width: calc(100vw - 32px); max-height: 100%; }
+  .modal-header { padding: 16px 16px 8px; align-items: center; }
+  .modal-body { padding: 12px 16px 16px; }
+  .modal-footer { padding: 12px 16px; }
+  .modal-actions { margin-top: 16px; padding-top: 16px; }
+  .modal-close { min-width: 44px; min-height: 44px; font-size: 26px; }
+  .form-row { grid-template-columns: 1fr; gap: 0; }
+
+  /* Full-screen modals (team settings) */
+  .modal-overlay-full { padding: 0; }
+  .modal-full { width: 100%; max-width: none; height: 100%; max-height: none; border: none; border-radius: 0; }
+
+  /* Bottom sheet */
+  .sheet-overlay {
+    position: fixed; inset: 0; z-index: 1100;
+    background: rgba(0,0,0,0.6);
+    display: flex; align-items: flex-end;
+  }
+  .sheet {
+    width: 100%;
+    background: var(--bg2);
+    border-top: 1px solid var(--border);
+    border-radius: 16px 16px 0 0;
+    padding: 12px 16px calc(16px + env(safe-area-inset-bottom));
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .sheet-title { font-size: 13px; font-weight: 600; color: var(--text-muted); text-align: center; padding: 4px 0 8px; }
+  .sheet-action {
+    width: 100%; min-height: 48px;
+    background: var(--bg3); color: var(--text);
+    border: 1px solid var(--border); border-radius: var(--radius);
+    font-size: 16px; font-weight: 500; cursor: pointer;
+  }
+  .sheet-action:disabled { opacity: 0.45; cursor: not-allowed; }
+  .sheet-action-primary { background: #1d4ed8; border-color: #1d4ed8; color: #f1f5f9; }
+  .sheet-action-success { color: var(--success); border-color: rgba(34,197,94,0.4); }
+  .sheet-cancel { background: transparent; color: var(--text-dim); margin-top: 4px; }
+  .sheet-hint { font-size: 12px; color: var(--text-muted); text-align: center; margin-top: 4px; }
 }
