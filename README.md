@@ -36,9 +36,32 @@ This gives a number the team can commit to with confidence — not an average th
 - **Capacity locks** — availability and capacity are locked to the database on sprint start
 - **Low availability warning** — visual flag when team availability drops below 50%
 - **Team member access** — share a password-protected link with team members so they can update their own availability before planning
+- **Jira integration (optional)** — connect a team to its Jira board to bring in sprints, points and status instead of typing them
+- **Phone and tablet layout** — sprint and availability tables become cards on small screens
 - **Velocity window** — configurable (default: last 5 sprints) with option to use all history
 - **Hash-based routing** — back/forward buttons work correctly; team URLs are bookmarkable; no server rewrite rules needed
 - **Demo mode** — same codebase, in-memory data, resets on tab close
+
+---
+
+## Jira Integration
+
+Optional, per team. Choose **Connect to Jira** when creating a team, then enter your Jira Cloud domain, email, [API token](https://id.atlassian.com/manage-profile/security/api-tokens) and board ID. An existing manual team can't be switched to Jira.
+
+The team owner clicks **Sync from Jira** to update the sprints:
+
+| Jira sprint | In PACE | What is updated |
+|---|---|---|
+| Future | To plan | Planned points, refreshed on every sync |
+| Active | In progress | Planned points; availability and capacity are locked |
+| Closed | Completed | Velocity: points done when PACE syncs |
+
+- **Read-only** — PACE never changes anything in Jira
+- **History** — the first sync imports the last 5, 10, 20 or all closed sprints. Later syncs add any sprint closed since
+- **Estimated availability** — sprints PACE didn't see before they started use 80% availability
+- **Token storage** — the API token is encrypted in the database and never sent back to the browser
+
+Points are read at the time of the sync, so sync when a sprint starts and when it ends for the most accurate numbers.
 
 ---
 
@@ -71,9 +94,9 @@ PACE/
 ├── private-backend/               # Above web root (never web-accessible)
 │   ├── config.example.php         # Configuration template → copy to config.php
 │   ├── words.example.php          # Password word lists template → copy to words.php
+│   ├── jira.php                   # Jira API calls and token encryption
 │   ├── setup.sql                  # Database schema (fresh install)
-│   ├── migrate_slug_to_token.sql  # Migration: slug → url_token (if upgrading)
-│   └── migrate_sprint_notes.sql   # Migration: add notes column to sprints
+│   └── migrate_v2_jira.sql        # Migration: v1 → v2 (if upgrading)
 │
 ├── .gitignore
 ├── LICENSE
@@ -98,7 +121,7 @@ GRANT ALL PRIVILEGES ON pace_db.* TO 'pace_user'@'localhost';
 
 **2. Configuration**
 
-Copy `private-backend/config.example.php` to `config.php` in the same folder and fill in your values — DB credentials, demo domain, admin token, session name.
+Copy `private-backend/config.example.php` to `config.php` in the same folder and fill in your values — DB credentials, demo domain, admin token, session name, and the key that encrypts Jira API tokens (`JIRA_ENCRYPTION_KEY`). Don't change that key once teams are connected to Jira, or their saved tokens stop working.
 
 **3. Word lists**
 
@@ -123,6 +146,21 @@ To generate a bcrypt hash manually:
 - Upload `public-frontend/` contents to your web root (e.g. `/pace/`)
 - Confirm `bootstrap.php` points to the correct `PRIVATE_PATH`
 - No URL rewrite rules needed — PACE uses hash-based routing (`/#/team/abc123`)
+
+---
+
+## Upgrading from v1 to v2
+
+Follow this order, because the v2 code needs the new database columns:
+
+1. Back up your database
+2. Run `private-backend/migrate_v2_jira.sql` once. Don't run it on a fresh install: `setup.sql` already includes these columns
+3. Add `JIRA_ENCRYPTION_KEY` to your `config.php` (see `config.example.php`)
+4. Upload the new files, including `private-backend/jira.php`. Keep your own `config.php`, `words.php` and `bootstrap.php`
+5. In `bootstrap.php`, add this line after the one that loads `words.php`:
+   ```php
+   require_once PRIVATE_PATH . 'jira.php';
+   ```
 
 ---
 
