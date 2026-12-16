@@ -111,6 +111,7 @@ if ($action === 'get_teams') {
         $t['current_sprint_name'] = $sprintData['sprint_name'];
         $t['planned_avail_pct']   = $sprintData['avail_pct'];
         $t['planned_capacity']    = $sprintData['calculated_capacity'];
+        $t = strip_jira_fields($t, true);
     }
 
     respond($teams);
@@ -130,6 +131,7 @@ if ($action === 'get_team_public') {
     $hasCompleted = !empty(array_filter($sprints, fn($s) => $s['state'] === 'completed'));
 
     unset($team['member_password'], $team['user_id']);
+    $team = strip_jira_fields($team, false);
     respond([
         'team'                 => $team,
         'sprints'              => $sprints,
@@ -184,7 +186,7 @@ if ($action === 'get_team') {
     $hasCompleted = count($completedSprints) > 0;
 
     respond([
-        'team'                 => $team,
+        'team'                 => strip_jira_fields($team, $isOwner),
         'sprints'              => $sprints,
         'members'              => $members,
         'planned_sprint'       => $plannedRow,
@@ -574,6 +576,17 @@ if ($action === 'sync_jira' && $method === 'POST') {
     $allowedClosedIds = [];
     foreach ($sliced as $js) { $allowedClosedIds[(string)$js['id']] = true; }
 
+    // Fill gaps: once the team has history, also import every sprint closed since its oldest
+    // known one, however long ago the last sync was. Earlier sprints stay out, as chosen at setup.
+    $stmt = $db->prepare('SELECT MIN(CAST(jira_sprint_id AS UNSIGNED)) FROM sprints WHERE team_id = ? AND jira_sprint_id IS NOT NULL');
+    $stmt->execute([$id]);
+    $oldestKnownId = (int)$stmt->fetchColumn();
+    if ($oldestKnownId > 0) {
+        foreach ($closedJira as $js) {
+            if ((int)$js['id'] > $oldestKnownId) $allowedClosedIds[(string)$js['id']] = true;
+        }
+    }
+
     // Find the active sprint to determine which single future sprint to insert
     $activeSprint = null;
     foreach ($jiraSprints as $js) {
@@ -721,6 +734,33 @@ if ($action === 'sync_jira' && $method === 'POST') {
                 $desc = "{$jiraName}: in_progress → completed";
                 if ($velocity !== null) $desc .= ", velocity={$velocity}";
                 $changes[] = $desc;
+
+            } elseif ($oldJiraState === 'future' && $jiraState === 'closed') {
+                // Started and closed between two syncs: availability at sprint start was never
+                // captured, so treat it like an imported past sprint (80% default).
+                $pts = jira_get_sprint_points($team, $jiraId);
+                if (isset($pts['error'])) continue; // keep as future so the next sync retries
+
+                $planned  = (int)$pts['planned'];
+                $velocity = (int)$pts['velocity'];
+                $db->prepare('
+                    UPDATE sprints SET
+                        state                = ?,
+                        jira_state           = ?,
+                        sprint_name          = ?,
+                        planned_points       = ?,
+                        velocity             = ?,
+                        locked_avail_pct     = 80,
+                        avail_locked         = 1,
+                        sprint_business_days = ?,
+                        jira_start_date      = ?,
+                        jira_end_date        = ?,
+                        jira_synced_at       = NOW()
+                    WHERE id = ?
+                ')->execute(['completed', 'closed', $jiraName, $planned, $velocity,
+                             $sprintBd, $startDate, $endDate, (int)$existing['id']]);
+
+                $changes[] = "{$jiraName}: future → completed, planned={$planned}, velocity={$velocity}";
             }
             // No other state transitions are valid
         }
@@ -738,6 +778,15 @@ if ($action === 'sync_jira' && $method === 'POST') {
 // ---------------------------------------------------------------------------
 // HELPERS
 // ---------------------------------------------------------------------------
+
+// Never send the stored Jira token to the browser; connection details are for the owner only.
+function strip_jira_fields(array $team, bool $isOwner): array {
+    unset($team['jira_api_token']);
+    if (!$isOwner) {
+        unset($team['jira_domain'], $team['jira_email'], $team['jira_board_id'], $team['jira_sp_field']);
+    }
+    return $team;
+}
 
 function get_team_for_user_by_token(string $token): array {
     $db   = get_db();
@@ -788,8 +837,9 @@ function get_members(int $team_id): array {
     return $stmt->fetchAll();
 }
 
+// Oldest first. Jira sprints can be added out of order (gap filling), so their dates decide.
 function get_completed_sprints(int $team_id): array {
-    $stmt = get_db()->prepare('SELECT * FROM sprints WHERE team_id = ? AND state = ? ORDER BY id ASC');
+    $stmt = get_db()->prepare('SELECT * FROM sprints WHERE team_id = ? AND state = ? ORDER BY jira_start_date ASC, id ASC');
     $stmt->execute([$team_id, 'completed']);
     return $stmt->fetchAll();
 }

@@ -105,18 +105,33 @@ function jira_detect_sp_field(array $team): string {
 }
 
 // --------------------------------------------------------------------------
+// Pagination: Jira caps the page size, so read every page of a list endpoint.
+// Returns the merged items, or ['error' => ...] if any page fails (never a partial list).
+// --------------------------------------------------------------------------
+
+function jira_get_all(string $path, string $itemsKey, array $team, int $pageSize = 50): array {
+    $items = [];
+    $sep   = str_contains($path, '?') ? '&' : '?';
+    for ($page = 0; $page < 200; $page++) {
+        $result = jira_request("{$path}{$sep}startAt=" . count($items) . "&maxResults={$pageSize}", $team);
+        if (isset($result['error'])) {
+            return $result;
+        }
+        $batch = $result[$itemsKey] ?? [];
+        $items = array_merge($items, $batch);
+
+        if (!$batch || ($result['isLast'] ?? false)) return $items;
+        if (isset($result['total']) && count($items) >= (int) $result['total']) return $items;
+    }
+    return ['error' => 'Jira returned too many results'];
+}
+
+// --------------------------------------------------------------------------
 // Sprint fetcher
 // --------------------------------------------------------------------------
 
 function jira_get_sprints(array $team): array {
-    $result = jira_request(
-        "board/{$team['jira_board_id']}/sprint?maxResults=50&state=active,closed,future",
-        $team
-    );
-    if (isset($result['error'])) {
-        return $result;
-    }
-    return $result['values'] ?? [];
+    return jira_get_all("board/{$team['jira_board_id']}/sprint?state=active,closed,future", 'values', $team);
 }
 
 // --------------------------------------------------------------------------
@@ -125,18 +140,15 @@ function jira_get_sprints(array $team): array {
 
 function jira_get_sprint_points(array $team, string $sprintId): array {
     $spField = $team['jira_sp_field'] ?? 'customfield_10016';
-    $result  = jira_request(
-        "sprint/{$sprintId}/issue?fields=summary,status,{$spField}&maxResults=200",
-        $team
-    );
-    if (isset($result['error'])) {
-        return $result;
+    $issues  = jira_get_all("sprint/{$sprintId}/issue?fields=summary,status,{$spField}", 'issues', $team, 100);
+    if (isset($issues['error'])) {
+        return $issues;
     }
 
     $planned  = 0.0;
     $velocity = 0.0;
 
-    foreach ($result['issues'] ?? [] as $issue) {
+    foreach ($issues as $issue) {
         $fields = $issue['fields'] ?? [];
         $pts    = (float) ($fields[$spField] ?? 0);
         $planned += $pts;
