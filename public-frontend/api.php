@@ -454,6 +454,7 @@ if ($action === 'update_member_avail' && $method === 'POST') {
 
     $allowed = ['name', 'role', 'holidays', 'pto', 'focus_pct', 'notes'];
     if (!in_array($field, $allowed)) respond_error('Invalid field');
+    get_team_for_user_or_member($team_id);
 
     get_db()->prepare("UPDATE team_members SET {$field} = ? WHERE id = ? AND team_id = ?")
             ->execute([$value, $member_id, $team_id]);
